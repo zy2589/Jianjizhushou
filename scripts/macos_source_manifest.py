@@ -20,6 +20,10 @@ def source_plan(root=ROOT):
         if p.is_file() and not EXCLUDED.intersection(p.parts):result[str(EDITOR/p.relative_to(overlay))]=str(p.relative_to(root))
     for p in (root/'core').glob('*.py'):result[str(Path('Contents/Resources/core')/p.name)]=str(p.relative_to(root))
     for p in (root/'core/downloader_runtime').glob('*.py'):result[str(DOWNLOADER/p.name)]=str(p.relative_to(root))
+    for p in (root/'macos/defaults').glob('*.json'):result[str(DOWNLOADER/p.name)]=str(p.relative_to(root))
+    for p in (root/'core/downloader_runtime/fonts').rglob('*'):
+        if p.is_file() and not EXCLUDED.intersection(p.parts):
+            result[str(DOWNLOADER/'fonts'/p.relative_to(root/'core/downloader_runtime/fonts'))]=str(p.relative_to(root))
     result[str(DOWNLOADER/'mac_host.py')]='core/embedded_editor_macos.py'
     result[str(DOWNLOADER/'mac_denoise.py')]='core/denoise.py'
     return result
@@ -58,9 +62,9 @@ def verify(app,root=ROOT):
         if sha(app/name)!=record['sha256']:raise ValueError('Bundle source mismatch: '+name)
         if 'source'in record and sha(root/record['source'])!=record['sha256']:raise ValueError('Repository source mismatch: '+name)
     for base in (app/EDITOR,app/DOWNLOADER,app/'Contents/Resources/core'):
-        iterator=base.rglob('*')if base==app/EDITOR else base.glob('*.py')
+        iterator=base.rglob('*')if base in (app/EDITOR,app/DOWNLOADER) else base.glob('*.py')
         for p in iterator:
-            if p.is_file() and p.name!='.DS_Store' and str(p.relative_to(app))not in data['files']:raise ValueError('Unregistered source: '+str(p))
+            if p.is_file() and not {'.DS_Store','__pycache__'}.intersection(p.relative_to(app).parts) and str(p.relative_to(app))not in data['files']:raise ValueError('Unregistered source: '+str(p))
     return data
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('mode',choices=['stage','verify']);p.add_argument('--app',type=Path,required=True);p.add_argument('--node',type=Path);a=p.parse_args()

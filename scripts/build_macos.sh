@@ -157,7 +157,7 @@ rsync -a --exclude='credential-seed/' --exclude='user-seed/' "$ROOT/core/editor_
 DOWNLOADER="$(mktemp -d "$WORK/downloader.XXXXXXXX")"
 cp "$ROOT/core/downloader_runtime/"*.py "$DOWNLOADER/"
 cp -R "$ROOT/core/downloader_runtime/fonts" "$DOWNLOADER/"
-cp "$ROOT/core/downloader_runtime/custom-colors.json" "$ROOT/macos/defaults/"*.json "$DOWNLOADER/"
+cp "$ROOT/macos/defaults/"*.json "$DOWNLOADER/"
 mkdir -p "$ENGINE/Modules/剪辑助手/剪辑界面/assets"
 cp -R "$ROOT/resources/editor-runtime/assets/." "$ENGINE/Modules/剪辑助手/剪辑界面/assets/"
 mkdir -p "$ENGINE_EDITOR/vendor"
