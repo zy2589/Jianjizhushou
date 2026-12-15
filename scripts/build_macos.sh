@@ -37,6 +37,16 @@ if [[ "$("$NODE" -p 'process.versions.node')" != "22.23.5" || "$("$NODE" -p 'pro
   exit 2
 fi
 
+# Fail before expensive media/model builds when the selected SDK cannot compile
+# the actual native sources. No placeholder Apple AI helper is substituted.
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+XCODE_VERSION="$(xcodebuild -version | head -n 1)"
+"$PYTHON" -c 'import sys; assert int(sys.argv[1].split(".")[0]) >= 26, "Select Xcode 26+ with the macOS 26+ SDK"' "$SDK_VERSION"
+xcrun swiftc -typecheck -parse-as-library -target arm64-apple-macosx15.0 "$ROOT/macos/AppleModelHelper.swift"
+xcrun swiftc -typecheck -parse-as-library -target arm64-apple-macosx15.0 "$ROOT/macos/MediaProbeHelper.swift"
+xcrun swiftc -typecheck -parse-as-library -target arm64-apple-macosx15.0 "$ROOT/macos/TrackPreviewHelper.swift"
+xcrun swiftc -typecheck -target arm64-apple-macosx15.0 -framework Security "$ROOT/macos/KeychainHelper.swift"
+
 mkdir -p "$WORK" "$OUTPUT"
 "$PYTHON" -B "$ROOT/scripts/audit_macos_sources.py" --node "$NODE" --output "$BUILD/source-audit.json"
 "$PYTHON" -B "$ROOT/scripts/audit_source_contracts.py" --output "$BUILD/source-contract-audit.json"
@@ -142,13 +152,13 @@ done
 
 cp "$NODE" "$ENGINE/runtime/node/node"
 chmod 755 "$ENGINE/runtime/node/node"
-swiftc -target arm64-apple-macosx15.0 -O -framework Security -o "$ENGINE/runtime/keychain-helper" "$ROOT/macos/KeychainHelper.swift"
+xcrun swiftc -target arm64-apple-macosx15.0 -O -framework Security -o "$ENGINE/runtime/keychain-helper" "$ROOT/macos/KeychainHelper.swift"
 chmod 755 "$ENGINE/runtime/keychain-helper"
-swiftc -parse-as-library -O -target arm64-apple-macosx26.0 "$ROOT/macos/AppleModelHelper.swift" -o "$ENGINE/runtime/apple-model-helper"
+xcrun swiftc -parse-as-library -O -target arm64-apple-macosx15.0 "$ROOT/macos/AppleModelHelper.swift" -o "$ENGINE/runtime/apple-model-helper"
 codesign -f -s - "$ENGINE/runtime/apple-model-helper"
-swiftc -parse-as-library -O -target arm64-apple-macosx15.0 "$ROOT/macos/MediaProbeHelper.swift" -o "$ENGINE/runtime/media-probe-helper"
+xcrun swiftc -parse-as-library -O -target arm64-apple-macosx15.0 "$ROOT/macos/MediaProbeHelper.swift" -o "$ENGINE/runtime/media-probe-helper"
 codesign -f -s - "$ENGINE/runtime/media-probe-helper"
-swiftc -parse-as-library -O -target arm64-apple-macosx15.0 "$ROOT/macos/TrackPreviewHelper.swift" -o "$ENGINE/runtime/track-preview-helper"
+xcrun swiftc -parse-as-library -O -target arm64-apple-macosx15.0 "$ROOT/macos/TrackPreviewHelper.swift" -o "$ENGINE/runtime/track-preview-helper"
 codesign -f -s - "$ENGINE/runtime/track-preview-helper"
 
 mkdir -p "$ENGINE_EDITOR/src"
@@ -266,6 +276,8 @@ cat > "$APP/Contents/Resources/版本清单.json" <<EOF
   "sourceManifest": "source-manifest.json",
   "createdAtPacificAuckland": "$(TZ=Pacific/Auckland date '+%Y-%m-%d %H:%M:%S %z')",
   "architecture": "arm64",
+  "xcode": "$XCODE_VERSION",
+  "macOSSDK": "$SDK_VERSION",
   "python": "3.14.10",
   "node": "v22.23.5",
   "undici": "6.29.1",

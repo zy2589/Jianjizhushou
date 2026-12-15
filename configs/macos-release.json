@@ -1,5 +1,7 @@
 {
   "version": "0.1.21",
   "profile": "macos-original-playback",
-  "playbackBaseline": "0.1.20-installed-original-mode"
+  "playbackBaseline": "0.1.20-installed-original-mode",
+  "xcode": "26.3",
+  "minimumMacOSSDK": "26.0"
 }
