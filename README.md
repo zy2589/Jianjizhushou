@@ -4,12 +4,14 @@ Windows x64 与 macOS Apple Silicon 桌面剪辑助手，用于视频下载与�
 
 **Mac 本机安装版：0.1.20**（2026-12-15，`20261215-command-paste`）。补齐下载区域普通 Command+V，沿用现有富文本/Google 表格批量粘贴处理；安装后启动检查通过。英语真实剪贴板批量填入和三语言受控输入检查通过，快捷键在测试副本验证；不代表全部工作流验收。
 
-**仓库源码构建版：0.1.21**。Mac 平台内核已作为明确源码纳入仓库；CI 从源码构建，并对包内源码、来源映射和生成页面逐文件校验，不再从本机安装包覆盖。详见[构建一致性说明](docs/macos/源码构建与安装版一致性.md)及[安全审核与修复进展](docs/security/reports/security-audit-20261215-macos.md)。
+**最新仓库源码构建版：0.1.21**。Mac 平台内核已作为明确源码纳入仓库；CI 从源码构建，并对包内源码、来源映射和生成页面逐文件校验，不再从本机安装包覆盖。详见[构建一致性说明](docs/macos/源码构建与安装版一致性.md)、[安全审核与修复进展](docs/security/reports/security-audit-20261215-macos.md)及[完整 PNG 审核报告](docs/security/reports/security-audit-20261215-macos.png)。
 
 备份恢复新增条目、压缩体积、单文件、解压总容量和工作进程时间限制；对实际输出字节限流，失败清理暂存，不覆盖已有目录。
 ## 下载与发行状态
 
-0.1.20 已在本机安装。0.1.21 已由仓库 CI 从源码构建成功；不会自动安装。源码提交 `8e44ce67d2dbdc88e164472da27adb55859ae3e1` 的 [Mac 构建与工件](https://github.com/zy2589/Jianjizhushou/actions/runs/49447703706) 和 [同源 Windows 构建](https://github.com/zy2589/Jianjizhushou/actions/runs/49447703958) 均已通过。Mac 工件包含 DMG、ZIP、SHA-256、240 文件来源清单和隔离启动自检结果，Actions 保留期限为 14 天。下表是历史 v20261211-225135 工件，并非 0.1.20：
+本机已安装版为 0.1.20；0.1.21 是最新源码构建版，尚未安装。源码提交 `8e44ce67d2dbdc88e164472da27adb55859ae3e1` 的 [Mac 构建与工件](https://github.com/zy2589/Jianjizhushou/actions/runs/49447703706) 和 [同源 Windows 构建](https://github.com/zy2589/Jianjizhushou/actions/runs/49447703958) 均已通过。Mac 工件包含 DMG、ZIP、SHA-256、240 文件来源清单和隔离启动自检结果，Actions 保留期限为 14 天。
+
+**GitHub Releases 尚未发布 0.1.21。** 因此仓库首页 Releases 栏仍会显示旧的 Latest 发行版；0.1.21 目前只能从上面的 Actions 构建记录下载，Actions 工件不等于正式 Release。以下表格是更早的历史构建记录：
 
 | 平台 | 历史工件 | 构建记录 |
 |---|---|---|
@@ -83,7 +85,7 @@ Windows x64 与 macOS Apple Silicon 桌面剪辑助手，用于视频下载与�
 
 macOS 构建要求 Apple Silicon 和 Python 3.14.10。可在 macOS 上运行 `scripts/build_macos.sh`；仓库中的 GitHub Actions 工作流也会分别构建 Windows x64 和 macOS Apple Silicon 包。
 
-本版本 Windows 与 macOS Apple Silicon 构建均从提交 `644d49396b7dbbbb1fce85dc3b6d5ad39c6c6396` 成功生成。Windows 工件包含安装包和便携包；macOS 工件包含 DMG 与 ZIP。自动化测试和媒体预检已跳过；macOS 包为 ad-hoc 签名、未经 Apple 公证，且未在实体 Mac 上逐项人工验收。工件保留至 2026-12-25。
+**当前源码构建状态（0.1.21）：** 两平台 CI 从源码提交 `8e44ce67d2dbdc88e164472da27adb55859ae3e1` 构建成功；Mac SDK 编译、媒体预检、归档安全回归、包内源码来源清单和隔离启动自检均通过。详细结果与限制见[安全审核报告](docs/security/reports/security-audit-20261215-macos.md)。Mac 包为 ad-hoc 签名、未经 Apple 公证；CI 自检不等于实体 Mac 上全功能人工验收。历史提交 `644d49396b7dbbbb1fce85dc3b6d5ad39c6c6396` 的构建说明不再代表当前版本。
 
 ## 安全与使用范围
 
