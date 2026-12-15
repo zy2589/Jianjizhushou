@@ -2,16 +2,20 @@
 
 Windows x64 与 macOS Apple Silicon 桌面剪辑助手，用于视频下载与降噪、字幕听写和校对、多轨时间线剪辑、讲解标题卡片及视频抠图。
 
-**当前版本：** 剪辑助手 v20261211-225135（Windows/macOS 构建成功，源码提交 `644d493`） · [Windows 构建工件](https://github.com/zy2589/Jianjizhushou/actions/runs/48758104814) · [macOS 构建工件](https://github.com/zy2589/Jianjizhushou/actions/runs/48758104749) · [版本说明](docs/releases/剪辑助手-20261211-225135-版本说明.md)
+**Mac 本机安装版：0.1.20**（2026-12-15，`20261215-command-paste`）。补齐下载区域普通 Command+V，沿用现有富文本/Google 表格批量粘贴处理；安装后启动检查通过。英语真实剪贴板批量填入和三语言受控输入检查通过，快捷键在测试副本验证；不代表全部工作流验收。
 
-## 下载
+当前 Mac 改动的源码快照已上传至 `codex/update-current-version-20261210`，提交 `bc07a1a`。安装版保留此前选择的 0.1.10 播放内核及后续补丁，工作区播放器实现与其有差异；此快照不是当前安装包的精确可复现版本。详见[本轮安全审核](docs/security/reports/security-audit-20261215-macos.md)。
 
-| 平台 | 下载内容 | 构建工件 |
+## 下载与发行状态
+
+0.1.20 已在本机安装，尚未为该安装版发布新的 DMG/ZIP，也未验证本次源码推送所触发的 CI 工件。下表是历史 v20261211-225135 工件，并非 0.1.20：
+
+| 平台 | 历史工件 | 构建记录 |
 |---|---|---|
-| Windows x64 | 安装 ZIP、便携 ZIP 和 SHA-256 校验文件 | [Actions 运行 #14](https://github.com/zy2589/Jianjizhushou/actions/runs/48758104814) |
-| macOS Apple Silicon | DMG、ZIP 和 SHA-256 校验文件 | [Actions 运行 #19](https://github.com/zy2589/Jianjizhushou/actions/runs/48758104749) |
+| Windows x64 | 安装 ZIP、便携 ZIP 和 SHA-256 | [Actions 运行 #14](https://github.com/zy2589/Jianjizhushou/actions/runs/48758104814) |
+| macOS Apple Silicon | DMG、ZIP 和 SHA-256 | [Actions 运行 #19](https://github.com/zy2589/Jianjizhushou/actions/runs/48758104749) |
 
-两平台工件均由源码提交 `644d49396b7dbbbb1fce85dc3b6d5ad39c6c6396` 构建，保留至 2026-12-25；请在对应 Actions 运行页的 Artifacts 区下载。本版本未创建长期 GitHub Release。
+历史两平台工件对应源码 `644d49396b7dbbbb1fce85dc3b6d5ad39c6c6396`，原记录保留期限为 2026-12-25，本轮未重新验证可下载状态。[历史版本说明](docs/releases/剪辑助手-20261211-225135-版本说明.md)。
 
 ## 功能
 
