@@ -4,14 +4,14 @@ Windows x64 与 macOS Apple Silicon 桌面剪辑助手，用于视频下载与�
 
 **Mac 本机安装版：0.1.20**（2026-12-15，`20261215-command-paste`）。补齐下载区域普通 Command+V，沿用现有富文本/Google 表格批量粘贴处理；安装后启动检查通过。英语真实剪贴板批量填入和三语言受控输入检查通过，快捷键在测试副本验证；不代表全部工作流验收。
 
-**最新仓库源码构建版：0.1.21**。Mac 平台内核已作为明确源码纳入仓库；CI 从源码构建，并对包内源码、来源映射和生成页面逐文件校验，不再从本机安装包覆盖。详见[构建一致性说明](docs/macos/源码构建与安装版一致性.md)、[安全审核与修复进展](docs/security/reports/security-audit-20261215-macos.md)及[完整 PNG 审核报告](docs/security/reports/security-audit-20261215-macos.png)。
+**最新正式发行版：0.1.21**（[GitHub Release v20261215-160354](https://github.com/zy2589/Jianjizhushou/releases/tag/v20261215-160354)，Latest）。由仓库源码构建，Mac 平台内核已作为明确源码纳入仓库；构建包内源码、来源映射和生成页面均逐文件校验。详见[构建一致性说明](docs/macos/源码构建与安装版一致性.md)、[安全审核与修复进展](docs/security/reports/security-audit-20261215-macos.md)及[完整 PNG 审核报告](docs/security/reports/security-audit-20261215-macos.png)。
 
 备份恢复新增条目、压缩体积、单文件、解压总容量和工作进程时间限制；对实际输出字节限流，失败清理暂存，不覆盖已有目录。
 ## 下载与发行状态
 
-本机已安装版为 0.1.20；0.1.21 是从默认分支 `master` 源码构建的版本，尚未安装。源码提交 `3e557aeaae081b67ea03c2b97c3c5a7026691024` 的 [Mac 构建与工件](https://github.com/zy2589/Jianjizhushou/actions/runs/49453236721) 和 [Windows 构建与工件](https://github.com/zy2589/Jianjizhushou/actions/runs/49453241898) 均已通过。Mac 工件包含 DMG、ZIP、SHA-256、240 文件来源清单和隔离启动自检结果；Windows 工件包含安装 ZIP、便携 ZIP 和 SHA-256。Actions 工件保留 14 天。
+本机已安装版为 0.1.20；0.1.21 已从默认分支 `master` 源码构建并正式发布：[GitHub Release v20261215-160354](https://github.com/zy2589/Jianjizhushou/releases/tag/v20261215-160354)。源码提交 `3e557aeaae081b67ea03c2b97c3c5a7026691024` 的 [Mac 构建](https://github.com/zy2589/Jianjizhushou/actions/runs/49453236721) 和 [Windows 构建](https://github.com/zy2589/Jianjizhushou/actions/runs/49453241898) 均已通过。Release 提供 macOS Apple Silicon DMG/ZIP 分卷、合并校验脚本、SHA-256、来源清单，以及 Windows 安装 ZIP、便携 ZIP 和 SHA-256。
 
-**GitHub Releases 尚未发布 0.1.21。** 因此仓库首页 Releases 栏仍会显示旧的 Latest 发行版；0.1.21 目前只能从上面的 Actions 构建记录下载，Actions 工件不等于正式 Release。以下表格是更早的历史构建记录：
+Actions 构建工件保留 14 天；正式 Release 附件长期列在 Releases 页面。macOS 每个完整包超过 GitHub 单附件 2 GiB 限制，因此需下载同一格式的两个分卷及校验文件，再运行 Release 中的 `macOS.command`。以下表格是更早的历史构建记录：
 
 | 平台 | 历史工件 | 构建记录 |
 |---|---|---|
@@ -85,7 +85,7 @@ Windows x64 与 macOS Apple Silicon 桌面剪辑助手，用于视频下载与�
 
 macOS 构建要求 Apple Silicon 和 Python 3.14.10。可在 macOS 上运行 `scripts/build_macos.sh`；仓库中的 GitHub Actions 工作流也会分别构建 Windows x64 和 macOS Apple Silicon 包。
 
-**当前源码构建状态（0.1.21）：** 两平台 CI 已从 `master` 提交 `3e557aeaae081b67ea03c2b97c3c5a7026691024` 构建成功；Mac SDK 编译、媒体预检、归档安全回归、包内源码来源清单和隔离启动自检均通过。详细结果与限制见[安全审核报告](docs/security/reports/security-audit-20261215-macos.md)。Mac 包为 ad-hoc 签名、未经 Apple 公证；CI 自检不等于实体 Mac 上全功能人工验收。历史提交 `644d49396b7dbbbb1fce85dc3b6d5ad39c6c6396` 的构建说明不再代表当前版本。
+**当前源码构建状态（0.1.21）：** 两平台 CI 已从 `master` 提交 `3e557aeaae081b67ea03c2b97c3c5a7026691024` 构建成功；Mac SDK 编译、媒体预检、归档安全回归、包内源码来源清单和隔离启动自检均通过。正式发行版见[GitHub Release v20261215-160354](https://github.com/zy2589/Jianjizhushou/releases/tag/v20261215-160354)。详细结果与限制见[安全审核报告](docs/security/reports/security-audit-20261215-macos.md)。Mac 包为 ad-hoc 签名、未经 Apple 公证；CI 自检不等于实体 Mac 上全功能人工验收。历史提交 `644d49396b7dbbbb1fce85dc3b6d5ad39c6c6396` 的构建说明不再代表当前版本。
 
 ## 安全与使用范围
 

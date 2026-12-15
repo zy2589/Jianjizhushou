@@ -2,7 +2,7 @@
 
 审核日期：2026-12-15（Pacific/Auckland）。参考 2026-11-17 完整范围报告及后续增量报告。本文保留最初针对本机 0.1.20 的发现，并记录随后针对 0.1.21 源码构建版完成的修复和 CI 验收。此次为静态检查和隔离安全回归，不是第三方认证或完整渗透测试。
 
-**当前状态：** 本机安装版仍为 0.1.20；0.1.21 已从默认分支 `master` 的源码提交 `3e557aeaae081b67ea03c2b97c3c5a7026691024` 构建并通过两平台 CI，但尚未安装，也尚未创建 GitHub Release。当前 [Mac Actions 构建记录](https://github.com/zy2589/Jianjizhushou/actions/runs/49453236721) 与 [Windows Actions 构建记录](https://github.com/zy2589/Jianjizhushou/actions/runs/49453241898) 已生成工件，保留 14 天；这不等于 Releases 页面的 Latest 已更新。
+**当前状态：** 本机安装版仍为 0.1.20；0.1.21 已从默认分支 `master` 的源码提交 `3e557aeaae081b67ea03c2b97c3c5a7026691024` 构建并通过两平台 CI，随后以 [GitHub Release v20261215-160354](https://github.com/zy2589/Jianjizhushou/releases/tag/v20261215-160354) 正式发布并标记为 Latest。本机尚未安装该版本。当前 [Mac Actions 构建记录](https://github.com/zy2589/Jianjizhushou/actions/runs/49453236721) 与 [Windows Actions 构建记录](https://github.com/zy2589/Jianjizhushou/actions/runs/49453241898) 均成功。
 
 ## 源码和安装版
 
@@ -90,4 +90,4 @@ Mac 工件名：`clipassistant-macos-arm64-8e44ce67d2dbdc88e164472da27adb55859ae
 | Windows x64 | [Actions 49453241898](https://github.com/zy2589/Jianjizhushou/actions/runs/49453241898) 成功；安装 ZIP 和便携 ZIP 构建并上传完成 | `ClipAssistant-installer-20261215-160354.zip` | `7FE7C08B4A1D7AD45686BF0AA923B84FB292C3F1AD3E57FE085B1E35F7659BC9` |
 | Windows x64 | 同上 | `ClipAssistant-portable-20261215-160354.zip` | `2E9648A491FAB3BFD0FA36CE0361BB0F8C73FB605D88C624713473F6FBF85EF2` |
 
-Windows 公共源代码回归和归档安全门禁通过。macOS 构建再次经过 Xcode/SDK 检查、媒体预检、来源清单与冻结应用自检；Actions 工件直接从构建目录生成。当前没有创建正式 GitHub Release，因此 Releases 页面仍保留之前的 Latest 版本。
+Windows 公共源代码回归和归档安全门禁通过。macOS 构建再次经过 Xcode/SDK 检查、媒体预检、来源清单与冻结应用自检；Actions 工件直接从构建目录生成。之后已将 macOS/Windows 安装包、分卷合并与校验说明、SHA-256、来源清单和启动自检文件发布到正式 Release v20261215-160354，并确认它在 Releases 中标记为 Latest。macOS ZIP/DMG 分卷经拼接流式 SHA-256 核对，与 CI 生成的原始包校验值一致；未安装本机软件。
