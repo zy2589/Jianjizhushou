@@ -2,7 +2,7 @@
 
 审核日期：2026-12-15（Pacific/Auckland）。参考 2026-11-17 完整范围报告及后续增量报告。本文保留最初针对本机 0.1.20 的发现，并记录随后针对 0.1.21 源码构建版完成的修复和 CI 验收。此次为静态检查和隔离安全回归，不是第三方认证或完整渗透测试。
 
-**当前状态：** 本机安装版仍为 0.1.20；0.1.21 已从仓库源码构建并通过两平台 CI，但尚未安装，也尚未创建 GitHub Release。0.1.21 工件可在[Mac Actions 构建记录](https://github.com/zy2589/Jianjizhushou/actions/runs/49447703706)下载（保留 14 天）；这不等于 Releases 页面的 Latest 已更新。
+**当前状态：** 本机安装版仍为 0.1.20；0.1.21 已从默认分支 `master` 的源码提交 `3e557aeaae081b67ea03c2b97c3c5a7026691024` 构建并通过两平台 CI，但尚未安装，也尚未创建 GitHub Release。当前 [Mac Actions 构建记录](https://github.com/zy2589/Jianjizhushou/actions/runs/49453236721) 与 [Windows Actions 构建记录](https://github.com/zy2589/Jianjizhushou/actions/runs/49453241898) 已生成工件，保留 14 天；这不等于 Releases 页面的 Latest 已更新。
 
 ## 源码和安装版
 
@@ -78,3 +78,16 @@ Mac 工件名：`clipassistant-macos-arm64-8e44ce67d2dbdc88e164472da27adb55859ae
 - `ClipAssistant-macos-20261215-153312.dmg`：`566aa0fceb899672dcac83cd6b897afbe4e7f1e166e5f3097af758bd84d30f34`
 
 摘要来自成功 CI 的实际输出；本轮没有独立重新下载并逐条展开这两个大制品。源码一致性和归档容量两项重点已完成源码修复并通过仓库构建；原报告列出的真实网络边界、全部二进制/Python 依赖漏洞覆盖、恶意媒体与完整人工界面回归仍保留未验证状态。ad-hoc 签名不等于 Apple 公证。
+
+## 默认分支源码重建
+
+用户要求直接从仓库构建后，在 `master` 提交 `3e557aeaae081b67ea03c2b97c3c5a7026691024` 手动启动了两平台 Actions。两项均完成并成功，工件保留 14 天。此为同一源码版本在默认分支的再构建；没有把本机 `.app` 上传到仓库，也没有创建 Release。
+
+| 平台 | 仓库构建结果 | 工件 | 校验值 |
+|---|---|---|---|
+| macOS Apple Silicon | [Actions 49453236721](https://github.com/zy2589/Jianjizhushou/actions/runs/49453236721) 成功；应用构建、自检与工件上传完成 | `ClipAssistant-macos-20261215-160354.zip` | `927bcff178f232151386b6aaa8516fb3e7bbd38857eeba42258ccc94f969e6f8` |
+| macOS Apple Silicon | 同上 | `ClipAssistant-macos-20261215-160354.dmg` | `74830c6fb8fc7e51bce5d80a684acec0153547640b0fe780384deccd67297f35` |
+| Windows x64 | [Actions 49453241898](https://github.com/zy2589/Jianjizhushou/actions/runs/49453241898) 成功；安装 ZIP 和便携 ZIP 构建并上传完成 | `ClipAssistant-installer-20261215-160354.zip` | `7FE7C08B4A1D7AD45686BF0AA923B84FB292C3F1AD3E57FE085B1E35F7659BC9` |
+| Windows x64 | 同上 | `ClipAssistant-portable-20261215-160354.zip` | `2E9648A491FAB3BFD0FA36CE0361BB0F8C73FB605D88C624713473F6FBF85EF2` |
+
+Windows 公共源代码回归和归档安全门禁通过。macOS 构建再次经过 Xcode/SDK 检查、媒体预检、来源清单与冻结应用自检；Actions 工件直接从构建目录生成。当前没有创建正式 GitHub Release，因此 Releases 页面仍保留之前的 Latest 版本。
