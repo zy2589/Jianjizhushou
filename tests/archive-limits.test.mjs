@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import tar from '../core/editor_runtime/node_modules/tar-stream/index.js';
+import {createRequire} from 'node:module';
+const tar = createRequire(new URL('../core/editor_runtime/package.json',import.meta.url))('tar-stream');
 import {extractArchive} from '../core/editor_runtime/src/platform.mjs';
 import {archiveLimits} from '../core/editor_runtime/src/archive-limits.mjs';
 

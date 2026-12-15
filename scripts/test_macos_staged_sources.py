@@ -16,6 +16,7 @@ def run(app,node,root=ROOT):
             text=(root/'tests'/p.name).read_text()
             text=text.replace('../core/editor_runtime/src/',(Path(app)/EDITOR).resolve().as_uri()+'/')
             text=text.replace('../core/editor_runtime/node_modules/',(root/'core/editor_runtime/node_modules').resolve().as_uri()+'/')
+            text=text.replace('../core/editor_runtime/package.json',(Path(app)/EDITOR.parent/'package.json').resolve().as_uri())
             p.write_text(text);tests.append(str(p))
         subprocess.run([str(node),'--test',*tests],check=True)
 if __name__=='__main__':

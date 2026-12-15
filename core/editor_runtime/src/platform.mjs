@@ -559,8 +559,13 @@ export function extractArchive(archive, destination, requestedLimits = {}) {
         fs.mkdirSync(to,{mode:0o700});created.push([to,true]);
         for (const name of fs.readdirSync(from)) publish(path.join(from,name),path.join(to,name));
       } else {
-        fs.copyFileSync(from,to,fs.constants.COPYFILE_EXCL);created.push([to,false]);
-        fs.chmodSync(to,0o600);
+        const output=fs.openSync(to,'wx',0o600);created.push([to,false]);
+        let inputFd;
+        try {
+          inputFd=fs.openSync(from,'r');const buffer=Buffer.alloc(1024*1024);
+          for(;;){const count=fs.readSync(inputFd,buffer);if(!count)break;
+            for(let written=0;written<count;)written+=fs.writeSync(output,buffer,written,count-written);}
+        } finally {if(inputFd!==undefined)fs.closeSync(inputFd);fs.closeSync(output);}
       }
     }
     for (const name of fs.readdirSync(temporary)) {
