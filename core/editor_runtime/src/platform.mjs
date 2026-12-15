@@ -521,7 +521,6 @@ export function extractArchive(archive, destination, requestedLimits = {}) {
   const limits = archiveLimits(requestedLimits);
   const target = path.resolve(destination), input = path.resolve(archive);
   // Existing data is never overwritten, including symlinked parent directories.
-  fs.mkdirSync(path.dirname(target), {recursive:true});
   for (let p=target;;p=path.dirname(p)) {
     if (fs.existsSync(p) && fs.lstatSync(p).isSymbolicLink() &&
         !(isDarwin && ['/var','/tmp','/etc'].includes(p) && fs.realpathSync(p) === '/private' + p))

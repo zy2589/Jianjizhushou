@@ -39,3 +39,8 @@ test('a component ZIP inside its destination is retained and files are created e
  const f=fixture(t,[{name:'component/whisper-cli.exe',data:'verified fixture'}]);fs.mkdirSync(f.out);const inside=path.join(f.out,'download.zip');fs.copyFileSync(f.archive,inside);
  extractArchive(inside,f.out);assert.equal(fs.readFileSync(path.join(f.out,'component/whisper-cli.exe'),'utf8'),'verified fixture');assert.deepEqual(fs.readFileSync(inside),fs.readFileSync(f.archive));
 });
+
+test('a linked parent is rejected before creating any directory outside staging',t=>{
+ const f=fixture(t,base),outside=path.join(f.root,'outside'),link=path.join(f.root,'linked-parent');fs.mkdirSync(outside);fs.symlinkSync(outside,link,process.platform==='win32'?'junction':'dir');
+ assert.throws(()=>extractArchive(f.archive,path.join(link,'new-directory','restore')),/链接/);assert.deepEqual(fs.readdirSync(outside),[]);
+});
