@@ -59,6 +59,9 @@ def sheet_json_matrix(payload):
     grids = []
     def visit(node):
         if isinstance(node, dict):
+            if set(node) == {'cell'} and isinstance(node['cell'], dict):
+                grids.append([[node['cell']]])
+                return
             for key in ('rowData', 'rows'):
                 rows = node.get(key)
                 if isinstance(rows, list) and rows:

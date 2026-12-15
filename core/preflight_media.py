@@ -116,6 +116,7 @@ def main():
     clipboard_app.rows = [(PasteVariable(), PasteVariable(), PasteVariable())
                           for _ in range(12)]
     clipboard_app.phone_vars = [PasteVariable() for _ in range(12)]
+    clipboard_app.script_vars = [PasteVariable() for _ in range(12)]
     clipboard_app.status = ClipboardStatus()
     clipboard_app.format_phone_cell = lambda index: clipboard_app.phone_vars[index].set(
         format_phone_like('+1(202)555-0123', clipboard_app.phone_vars[index].get()))
@@ -144,7 +145,8 @@ def main():
         [{'text': '测试视频12.mp4', 'links': []}]]
     if App.paste_column_values(clipboard_app, paste_event, 0, 'link') != 'break':
         raise RuntimeError('文件名误粘贴预检失败：只有显示名称时没有拦截并提示。')
-    if '只有文件名' not in clipboard_app.status.text:
+    if ('http/https' not in clipboard_app.status.text or
+            clipboard_app.rows[0][2].get() != f'{folder_link} | {video_link}'):
         raise RuntimeError('文件名误粘贴预检失败：没有明确告知需要复制真实链接。')
     clipboard_app._paste_matrix = lambda _widget: [
         [{'text': source_title, 'links': []}] for source_title, _ in hashtag_titles]
@@ -173,20 +175,24 @@ def main():
         def selection_present(self):
             return False
 
-        def insert(self, _index, value):
-            self.inserted = value
+        def index(self, _index):
+            return 0
+
+        def icursor(self, position):
+            self.cursor = position
 
     script_text = '第一段文案，\n第二行接着写。\n第三行结束。'
     script_entry = ScriptPasteEntry(script_text)
     script_app = App.__new__(App)
     script_app.active = False
+    script_app.script_vars = [PasteVariable()]
     script_app.status = ClipboardStatus()
     script_app.root = SimpleNamespace(clipboard_get=lambda: script_text)
     script_app._paste_matrix = lambda _widget: clipboard_matrix(script_text, '')
-    with patch.object(downloader_app, 'read_clipboard_html', return_value=''):
+    with patch.object(downloader_app, 'read_clipboard_html', return_value=''), patch.object(downloader_app, 'read_clipboard_text', return_value=script_text):
         if App.paste_script_values(script_app, SimpleNamespace(widget=script_entry), 0) != 'break':
             raise RuntimeError('正确文案多行粘贴预检失败：粘贴事件未被接管。')
-    if script_entry.inserted != '第一段文案， 第二行接着写。 第三行结束。':
+    if script_app.script_vars[0].get() != script_text:
         raise RuntimeError('正确文案多行粘贴预检失败：换行内容没有作为完整文案写入当前行。')
 
     script_table = (
@@ -199,6 +205,7 @@ def main():
     script_row_app.status = ClipboardStatus()
     script_row_app.rows = [(PasteVariable(), PasteVariable(), PasteVariable()) for _ in range(12)]
     script_row_app.script_vars = [PasteVariable() for _ in range(12)]
+    script_row_app.phone_vars = [PasteVariable() for _ in range(12)]
     script_row_app._paste_matrix = lambda _widget: script_matrix
     with patch.object(downloader_app, 'read_clipboard_html', return_value=script_table):
         if App.paste_script_values(script_row_app, paste_event, 3) != 'break':

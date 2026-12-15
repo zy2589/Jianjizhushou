@@ -42,6 +42,13 @@ class NativeInputTests(unittest.TestCase):
         matrix=app.clipboard_matrix('',fragment)
         self.assertEqual(len(matrix),2);self.assertEqual(matrix[1][0]['text'],'')
         self.assertEqual(matrix[1][1]['links'],['https://example.com/b','https://example.com/c'])
+    def test_explicit_single_cell_preserves_both_links_without_guessing_rows(self):
+        payload={'cell':{'text':'video.mov','links':[{'uri':'https://example.com/a'},{'uri':'https://example.com/b'}]}}
+        fragment=app._sheets_clipboard_json_fragment(json.dumps(payload).encode())
+        matrix=app.clipboard_matrix('',fragment)
+        self.assertEqual(len(matrix),1)
+        self.assertEqual(matrix[0][0]['links'],['https://example.com/a','https://example.com/b'])
+        self.assertEqual(ni.sheet_json_matrix({'first':payload,'second':payload}),None)
     def test_unknown_private_format_cannot_mix_multiple_rows(self):
         raw=json.dumps({'unknown':['https://example.com/a','https://example.com/b']}).encode()
         self.assertEqual(app._sheets_clipboard_json_fragment(raw,'first\nsecond'),'')
