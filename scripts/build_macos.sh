@@ -248,7 +248,7 @@ if [[ ! -d "$APP" ]]; then
 fi
 plutil -replace LSMinimumSystemVersion -string 15.0 "$APP/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$MACOS_VERSION" "$APP/Contents/Info.plist"
-plutil -replace CFBundleVersion -string "${TIMESTAMP/-/.}" "$APP/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "${TIMESTAMP:0:4}.${TIMESTAMP:4:2}.${TIMESTAMP:6:2}" "$APP/Contents/Info.plist"
 cp -R "$ENGINE" "$APP/Contents/Resources/剪辑助手内核"
 cp "$ROOT/README.md" "$APP/Contents/Resources/README.md"
 plutil -replace ClipAssistantRevision -string "$SOURCE_COMMIT" "$APP/Contents/Info.plist"
