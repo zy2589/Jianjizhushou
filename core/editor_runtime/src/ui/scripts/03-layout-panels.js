@@ -74,12 +74,16 @@ function updateFrameSize(force = false) {
         }
         syncPreviewFullscreen();
       }
-      let previewResizeFrame = 0;
+      let previewResizeFrame = 0, previewResizeSettle = 0;
       function schedulePreviewResize() {
+        clearTimeout(previewResizeSettle);
+        previewResizeSettle=setTimeout(()=>{previewResizeSettle=0;updateFrameSize(true);},140);
         if (previewResizeFrame) return;
         previewResizeFrame = requestAnimationFrame(() => {
           previewResizeFrame = 0;
-          updateFrameSize(true);
+          // Retain decoder/caption nodes during a live window animation. Raster
+          // layout is refreshed once after the geometry settles.
+          updateFrameSize(false);
         });
       }
       if (typeof ResizeObserver !== "undefined") {
@@ -140,6 +144,7 @@ function updateFrameSize(force = false) {
       }
       let layoutDrag = null;
       function beginLayoutResize(event, kind) {
+        if (kind === "trackLabel") kind = "side";
         applyLayout();
         const layout = state.layout;
         layout.resized ||= {};
@@ -174,8 +179,6 @@ function updateFrameSize(force = false) {
           state.layout.inspector = layoutDrag.value - deltaX;
         if (layoutDrag.kind === "timeline")
           state.layout.timeline = layoutDrag.value - deltaY;
-        if (layoutDrag.kind === "trackLabel")
-          state.layout.trackLabel = layoutDrag.value + deltaX;
         if (!layoutDrag.framePending)
           layoutDrag.framePending = requestAnimationFrame(() => {
             if (!layoutDrag) return;

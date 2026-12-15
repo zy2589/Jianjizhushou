@@ -1,3 +1,63 @@
+      const nativeTrackPreviews = new Map();
+      let nativeTrackPreviewPending = null;
+      let nativeTrackPreviewPlayback = null;
+      let nativeTrackPreviewTimer = 0;
+      function nativeTrackPreviewPlan() {
+        const clips = [...(state.videoLayers || [])].sort((a,b)=>a.start-b.start);
+        if (clips.length < 2 || clips.length > 4096 || !state.avLinked || mainClips().length) return null;
+        const first=clips[0];
+        if (!first.path || Math.abs(first.start)>1e-7 || !['h264','hevc'].includes(first.videoCodec)) return null;
+        let previous=0;
+        for(const clip of clips){
+          if(clip.path!==first.path || clip.trackId!==first.trackId || clip.missing ||
+            Math.abs(clip.start-previous)>1e-7 || Math.abs(editRate(clip,1)-1)>1e-7 ||
+            !nativeLayerAudioBinding(clip) || clip.splicePlaybackMode && clip.splicePlaybackMode!=='normal-audio')return null;
+          previous=clip.end;
+        }
+        const proxy=state.previewUseOriginal===false && !first.proxyFailed && first.proxyUrl;
+        const inputPath=proxy ? (first.proxyPath || (state.video?.path===first.path ? state.video.proxyPath : '')) : first.path;
+        if(!inputPath)return null;
+        const ranges=clips.map(c=>[Number(c.sourceStart||0),Number(c.sourceEnd)]);
+        const key=JSON.stringify([state.projectId,inputPath,state.video?.sourceIdentity,clips.map(c=>[c.id,c.start,c.end,c.sourceIdentity]),ranges]);
+        return {key,inputPath,ranges};
+      }
+      function currentNativeTrackPreview() {
+        const plan=nativeTrackPreviewPlan();
+        return plan ? (state.playing ? (nativeTrackPreviewPlayback?.key===plan.key ? nativeTrackPreviewPlayback.value : null) : nativeTrackPreviews.get(plan.key)) : null;
+      }
+      async function ensureNativeTrackPreview() {
+        const plan=nativeTrackPreviewPlan();
+        if(!plan || nativeTrackPreviews.has(plan.key))return;
+        if(nativeTrackPreviewPending?.key===plan.key)return nativeTrackPreviewPending.promise;
+        const promise=(async()=>{
+          try{
+            const result=await window.native.prepareNativeTrackPreview({inputPath:plan.inputPath,ranges:plan.ranges});
+            const value=result?.ok ? result.value : null;
+            nativeTrackPreviews.set(plan.key,value?.url ? value : null);
+          }catch{nativeTrackPreviews.set(plan.key,null);}
+          while(nativeTrackPreviews.size>3)nativeTrackPreviews.delete(nativeTrackPreviews.keys().next().value);
+          if(!state.playing && nativeTrackPreviewPlan()?.key===plan.key)renderPreviewObjects(true);
+        })();
+        nativeTrackPreviewPending={key:plan.key,promise};
+        try{await promise;}finally{if(nativeTrackPreviewPending?.key===plan.key)nativeTrackPreviewPending=null;}
+      }
+      function scheduleNativeTrackPreview() {
+        if(state.playing)return;
+        const plan=nativeTrackPreviewPlan();
+        if(!plan || nativeTrackPreviews.has(plan.key) || nativeTrackPreviewPending?.key===plan.key)return;
+        if(nativeTrackPreviewTimer)clearTimeout(nativeTrackPreviewTimer);
+        nativeTrackPreviewTimer=setTimeout(()=>{nativeTrackPreviewTimer=0;void ensureNativeTrackPreview();},200);
+      }
+      function failNativeTrackPreview() {
+        const plan=nativeTrackPreviewPlan();
+        if(plan)nativeTrackPreviews.set(plan.key,null);
+        nativeTrackPreviewPlayback=null;
+        schedulePreviewRender(true);
+      }
+      function nativeTrackPreviewClip(clip, preview=currentNativeTrackPreview()) {
+        return clip && preview?.url ? {...clip,_previewOriginal:clip,url:preview.url,proxyUrl:preview.url,
+          sourceStart:Number(clip.start),sourceEnd:Number(clip.end)} : clip;
+      }
       let activeVideo = null;
       let standbyVideo = null;
       let playbackAnimationFrame = 0;
@@ -5,7 +65,42 @@
       let sourceSeekGeneration = 0;
       let playRequestGeneration = 0;
       let pendingPlayRequest = 0;
+      let previewSeekRetries = 0;
       let primaryFrameLoad = null;
+      window.__clipAssistantRecordPreviewStop = (reason, code = '') => {
+        const video = getActiveVideo();
+        const record = {reason,code:String(code).replace(/[^\w-]/g,'').slice(0,64),
+          time:Number(state.currentTime || 0),duration:Number(state.duration || 0),
+          hidden:!!document.hidden,ready:video?.readyState ?? 0,seeking:!!video?.seeking};
+        window.__clipAssistantPreviewStops = [...(window.__clipAssistantPreviewStops || []).slice(-19),record];
+        try { window.chrome?.webview?.postMessage({type:'workflowDiagnostic',workflow:'preview',stage:'stop',message:JSON.stringify(record)}); } catch {}
+      };
+      function previewVideoUrl(asset=state.video) {
+        if(!asset)return '';
+        const original=asset.url||'';
+        const proxy=(asset.proxyFailed||state.previewUseOriginal!==false)?'':asset.proxyUrl;
+        const current=activeVideo?.dataset.sourceUrl;
+        // A completed background proxy must never interrupt an active take.
+        if(state.playing && (current===original || current===proxy))return current;
+        return proxy||original;
+      }
+      let lastMediaActivity=false;
+      window.__clipAssistantNativeVisibility=visible=>{
+        if(!visible){pauseForSourceReplacement('', 'native-surface-hidden');void window.native.mediaActivity({playing:false}).catch(()=>{});lastMediaActivity=false;}
+      };
+      $('previewQuality')?.addEventListener('click',async()=>{
+        const playing=state.playing,time=state.currentTime;
+        if(playing)await togglePlay();
+        state.previewUseOriginal=state.previewUseOriginal===false;
+        renderAll();seekTimeline(time);
+        if(playing)await togglePlay();
+      });
+      setInterval(()=>{
+        const playing=!!state.playing;
+        if(!playing&&!lastMediaActivity)return;
+        lastMediaActivity=playing;
+        void window.native.mediaActivity({playing}).catch(()=>{});
+      },700);
       let cutPrefetch = null;
       // Preview reads source media directly. Export alone renders the full
       // timeline; pressing play never waits for a full-length audio render.
@@ -17,6 +112,25 @@
       function previewAtTimelineEnd(time = state.currentTime) {
         const tolerance = Math.max(0.01, previewFrameDuration() * 0.5);
         return Number(time) >= Number(state.duration || 0) - tolerance;
+      }
+      function previewSampleTime(time = state.currentTime) {
+        const end = Number(state.duration || 0), value = Number(time || 0);
+        return end > 0 && Math.abs(value - end) <= Math.max(.001, frameDuration() * .5)
+          ? Math.max(0, end - Math.min(frameDuration() * .5, end * .5)) : value;
+      }
+      function stopAtTimelineEnd() {
+        globalThis.__clipAssistantRecordPreviewStop?.('timeline-end');
+        state.playing = false;
+        playRequestGeneration += 1;
+        pendingPlayRequest = 0;
+        if (playbackAnimationFrame) cancelAnimationFrame(playbackAnimationFrame);
+        playbackAnimationFrame = 0;
+        getActiveVideo()?.pause(); getStandbyVideo()?.pause();
+        gapPlayback = null;
+        seekTimeline(Number(state.duration || 0));
+        syncPreviewAudio();
+        renderPreviewObjects(false);
+        $('play').textContent = '▶';
       }
       function resetCutPrefetch() {
         if (cutPrefetch?.timer) clearTimeout(cutPrefetch.timer);
@@ -32,6 +146,12 @@
           pending.video.style.opacity = "0";
         }
         resetCutPrefetch();
+        if (pending.reached && state.playing && !gapPlayback && active) {
+          // A failed standby must not repeatedly resume into the deleted range.
+          // The normal seek path keeps the current picture until decoding resumes.
+          seekTimeline(mapSourceTime(pending.target));
+          return;
+        }
         if (state.playing && !gapPlayback && active?.paused)
           active.play().catch(() => {});
         syncPreviewAudio();
@@ -54,8 +174,9 @@
         // Decoder readiness only primes the buffer. Never skip the tail of
         // the outgoing clip while the next frame is being prepared.
         if (!pending.reached || !state.playing || gapPlayback) return false;
-        if (Math.abs(Number(video.currentTime || 0) - pending.target) > 0.03) return false;
-        if (pending.url !== state.video?.url) { resetCutPrefetch(); return false; }
+        if (Number(video.currentTime || 0) < pending.target - 1e-7 ||
+            Math.abs(Number(video.currentTime || 0) - pending.target) > cutHandoffTolerance()) return false;
+        if (pending.url !== previewVideoUrl()) { resetCutPrefetch(); return false; }
         const old = getActiveVideo();
         old.pause();
         old.muted = true;
@@ -71,6 +192,7 @@
         syncPreviewAudio();
         if (state.playing && !gapPlayback) video.play().catch((error) => {
           if (video !== getActiveVideo() || !state.playing) return;
+          globalThis.__clipAssistantRecordPreviewStop?.('cut-decoder-play-failed',error?.name);
           state.playing = false;
           gapPlayback = null;
           $("play").textContent = "▶";
@@ -78,16 +200,55 @@
         });
         return true;
       }
+      function cutHandoffTolerance() {
+        // A running decoder may advance one display frame between callbacks.
+        // Bound the handoff by source frames, including low-frame-rate media.
+        const fps = typeof sourceFrameRate === 'function' ? sourceFrameRate() : 30;
+        return Math.max(0.001, 1 / Math.max(1, fps));
+      }
+      function primeCutPrefetch(pending = cutPrefetch) {
+        if (!pending || pending !== cutPrefetch || !state.playing || gapPlayback) return;
+        const video = pending.video;
+        if (video.readyState < 2 || video.seeking) return;
+        // Start the hidden decoder before the edit, including its native
+        // playback pipeline. A paused, decoded frame alone did not avoid
+        // WebKit's cold start at every cut.
+        const remaining = Math.max(0, Number(pending.boundary) - Number(getActiveVideo().currentTime));
+        const desired = Math.max(0, pending.target - remaining);
+        if (!pending.warmRequested) {
+          pending.warmRequested = true;
+          applyMediaPlaybackRate(video);
+          video.play().then(() => {
+            if (pending !== cutPrefetch) {
+              if (video !== getActiveVideo() && cutPrefetch?.video !== video) video.pause();
+              return;
+            }
+            pending.warmed = true;
+            primeCutPrefetch(pending);
+          }).catch(() => { if (pending === cutPrefetch) pending.warmFailed = true; });
+        }
+        if (pending.warmed && Math.abs(video.currentTime - desired) > 0.04) video.currentTime = desired;
+        if (pending.reached) {
+          if (video.currentTime < pending.target - 1e-7 ||
+              video.currentTime - pending.target > cutHandoffTolerance()) video.currentTime = pending.target;
+          else commitCutPrefetch(video);
+        }
+      }
+      function cutPrefetchTimeout(boundary, source, rate) {
+        const remaining = boundary == null ? 0 : Math.max(0, Number(boundary) - Number(source));
+        const wall = Number.isFinite(remaining) ? remaining / Math.max(0.05, Number(rate) || 1) * 1000 : 0;
+        return Math.max(1200, wall + 1200);
+      }
       function prepareCutPrefetch(target, boundary = null) {
         const active = getActiveVideo(), standby = getStandbyVideo();
-        const url = state.video?.url;
+        const url = previewVideoUrl();
         if (!active || !standby || !url || standby === active) return;
         target = Math.max(0, Number(target || 0));
         if (cutPrefetch && cutPrefetch.video === standby && Math.abs(cutPrefetch.target - target) < 0.01) return;
         resetCutPrefetch();
-        const pending = { video: standby, target, boundary, reached: false, url, timer: 0 };
+        const pending = { video: standby, target, boundary, reached: false, url, timer: 0, warmRequested: false };
         cutPrefetch = pending;
-        pending.timer = setTimeout(() => expireCutPrefetch(pending), 1200);
+        pending.timer = setTimeout(() => expireCutPrefetch(pending), cutPrefetchTimeout(boundary, active.currentTime, effectivePlaybackRate()));
         standby.pause();
         standby.muted = true; standby.volume = 0;
         standby.style.pointerEvents = "none";
@@ -98,10 +259,11 @@
         }
         if (standby.readyState > 0 && Math.abs(Number(standby.currentTime || 0) - target) > 0.008)
           standby.currentTime = target;
-        else commitCutPrefetch(standby);
+        else primeCutPrefetch(pending);
       }
       function maybePrefetchUpcomingCut(source) {
-        if (!state.playing || cutPrefetch) return;
+        if (!state.playing) return;
+        if (cutPrefetch) { primeCutPrefetch(); return; }
         // Allow local decoders time to seek back to a keyframe and decode,
         // including at accelerated playback speeds.
         const lead = Math.max(0.5, effectivePlaybackRate() * 0.75);
@@ -110,7 +272,8 @@
         if (next) prepareCutPrefetch(skipDeadSource(Number(next.end)), Number(next.start));
       }
 
-      function pauseForSourceReplacement(oldUrl) {
+      function pauseForSourceReplacement(oldUrl, reason = 'source-replacement') {
+        if (state.playing) globalThis.__clipAssistantRecordPreviewStop?.(reason);
 
         playRequestGeneration += 1;
         pendingPlayRequest = 0;
@@ -147,6 +310,7 @@
       }
 
       function releaseEditorRuntime() {
+        if (state.playing) globalThis.__clipAssistantRecordPreviewStop?.('editor-release');
         playRequestGeneration += 1;
         pendingPlayRequest = 0;
         sourceSeekGeneration += 1;
@@ -235,7 +399,7 @@
       }
       function restorePrimaryFrame(video) {
         const pending = primaryFrameLoad;
-          if (!pending || pending.video !== video || pending.url !== state.video?.url ||
+          if (!pending || pending.video !== video || pending.url !== previewVideoUrl() ||
             pending.projectId !== state.projectId || video.readyState < 1) return;
         // Honor seeks made while loading, even when old/new durations match.
         const sourceFrame = 1 / Math.max(1, Number(state.video?.frameRate) || 30);
@@ -311,6 +475,7 @@
       }
 
       function renderAll() {
+        if (state.backgroundEdit) return;
 
         applyLayout();
         if (typeof window.syncSplicePanel === "function") window.syncSplicePanel();
@@ -318,7 +483,8 @@
         syncAuxSubtitleControls();
         normalizeSelection();
         ensureIndependentTransforms();
-        syncDualVideoSources(state.video?.url || "");
+        syncDualVideoSources(previewVideoUrl());
+        if($('previewQuality'))$('previewQuality').textContent=state.previewUseOriginal!==false?'预览：原片':state.video?.proxyUrl&&!state.video.proxyFailed?'预览：代理':'预览：自动';
         mediaList();
         renderPreviewObjects();
         renderTimeline();
@@ -341,6 +507,7 @@
       }
 
       function seekTimeline(time) {
+        if (state.backgroundEdit) return;
         if (!state.playing) {
           getActiveVideo()?.pause();
           getStandbyVideo()?.pause();
@@ -365,11 +532,12 @@
         }
         const primary = getActiveVideo();
         if (state.video && primary) {
-          const boundary = timelineToSource(state.currentTime);
+          const boundary = timelineToSource(state.playing ? state.currentTime : previewSampleTime());
           const source = !state.playing ? previewSourceSeekTime(boundary, primary.duration) : boundary;
           if (primary.readyState > 0 && Math.abs(primary.currentTime - source) > 0.000001) {
             if (!state.playing) {
               state.previewSeekTarget = source;
+              previewSeekRetries = 0;
               if ($("frameSeekStatus")) $("frameSeekStatus").textContent = "定位中…";
             }
             primary.currentTime = source;
@@ -410,10 +578,11 @@
       function jumpPlaybackSource(fromSource) {
         const video = getActiveVideo();
         const target = skipDeadSource(fromSource);
-        if (target <= fromSource + 0.012) return fromSource;
+        if (target <= fromSource + 1e-7) return fromSource;
         if (cutPrefetch && Math.abs(cutPrefetch.target - target) < 0.03) {
           cutPrefetch.reached = true;
-          if (commitCutPrefetch(cutPrefetch.video)) return target;
+          primeCutPrefetch();
+          if (!cutPrefetch || commitCutPrefetch(cutPrefetch.video)) return target;
           // Hold the old decoded frame instead of seeking the visible decoder.
           // Playback resumes as soon as the standby frame fires seeked/canplay.
           video.pause();
@@ -434,7 +603,7 @@
 
       function startPlaybackAnimationLoop() {
         if (playbackAnimationFrame) return;
-        const tick = () => {
+        const tick = () => withMainClipSnapshot(() => {
           if (!state.playing) {
             playbackAnimationFrame = 0;
             gapPlayback = null;
@@ -448,9 +617,10 @@
 
             // Materialized clips are still the primary video track. Use its
             // decoded media clock instead of a second independent wall clock.
-            const clockClip = (state.videoLayers || []).find(item =>
+            const clockOriginal = (state.videoLayers || []).find(item =>
               state.trackVisibility?.[item.trackId] !== false &&
               state.currentTime >= item.start && state.currentTime < item.end);
+            const clockClip = nativeTrackPreviewClip(clockOriginal);
             if (clockClip) {
               const decoder = $("visualLayer")?.querySelector(`.layer-video-decoder[data-id="${clockClip.id}"]`);
               now = state.currentTime;
@@ -463,6 +633,7 @@
                 now = clamp(clockClip.start + (Number(decoder.currentTime || 0) - Number(clockClip.sourceStart || 0)) / rate,
                   Math.max(clockClip.start,state.currentTime), adjacent ? Math.min(adjacent.end,clockClip.end+frameDuration()) : clockClip.end);
               }
+              if (decoder?.ended && Number(clockClip.sourceEnd || 0) - Number(decoder.currentTime || 0) <= Math.max(.12, frameDuration() * 3 * editRate(clockClip, Number(state.audio.speed || 1)))) now = clockClip.end;
               gapPlayback.startTimeline = now;
               gapPlayback.startWall = performance.now();
             }
@@ -489,16 +660,7 @@
             } else {
               state.currentTime = now;
             }
-            if (previewAtTimelineEnd()) {
-              state.playing = false;
-              getActiveVideo().pause();
-              syncPreviewAudio();
-              renderPreviewObjects(false);
-              $("play").textContent = "▶";
-              playbackAnimationFrame = 0;
-              gapPlayback = null;
-              return;
-            }
+            if (previewAtTimelineEnd()) { stopAtTimelineEnd(); return; }
             // Promote the preloaded decoder in this tick, before audio sync;
             // deferring the switch to another RAF adds a frozen frame per cut.
             if (clockClip && state.currentTime >= clockClip.end) renderPreviewObjects(false);
@@ -550,17 +712,7 @@
               };
             }
           }
-          if (previewAtTimelineEnd()) {
-            state.playing = false;
-            video.pause();
-            getStandbyVideo()?.pause();
-            syncPreviewAudio();
-            renderPreviewObjects(false);
-            $("play").textContent = "▶";
-            playbackAnimationFrame = 0;
-            gapPlayback = null;
-            return;
-          }
+          if (previewAtTimelineEnd()) { stopAtTimelineEnd(); return; }
           schedulePreviewRender(false);
           syncPreviewAudio();
           syncPlayheadPosition();
@@ -568,7 +720,7 @@
             `${formatTime(state.currentTime)} / ${formatTime(state.duration)}`;
           keepPlayheadInView("play");
           playbackAnimationFrame = requestAnimationFrame(tick);
-        };
+        });
         playbackAnimationFrame = requestAnimationFrame(tick);
       }
       let shuttleSpeed = 0;
@@ -582,7 +734,7 @@
       function applyMediaPlaybackRate(mediaEl, baseSpeed = null) {
         if (!mediaEl) return;
         const rate = effectivePlaybackRate(baseSpeed);
-        mediaEl.playbackRate = rate;
+        if (Math.abs(Number(mediaEl.playbackRate) - rate) > 0.00001) mediaEl.playbackRate = rate;
         if (mediaEl.preservesPitch !== undefined) mediaEl.preservesPitch = true;
         if (mediaEl.webkitPreservesPitch !== undefined) mediaEl.webkitPreservesPitch = true;
         if (mediaEl.mozPreservesPitch !== undefined) mediaEl.mozPreservesPitch = true;
@@ -625,6 +777,7 @@
         }
         shuttleSpeed = 0;
         if (pauseVideo && state.playing) {
+          globalThis.__clipAssistantRecordPreviewStop?.('shuttle-pause');
           getActiveVideo().pause();
           getStandbyVideo()?.pause();
           state.playing = false;
@@ -673,6 +826,7 @@
             return;
           }
           if (state.playing) {
+            globalThis.__clipAssistantRecordPreviewStop?.('reverse-shuttle');
             getActiveVideo().pause();
             getStandbyVideo()?.pause();
             state.playing = false;
@@ -699,10 +853,19 @@
           toast(`⏪ 倒放穿梭：${absSpeed}x (J)`);
         }
       }
-      async function togglePlay() {
+      // WebKit suspends animation frames when the editor is covered. Stop
+      // the decoders too, so playback cannot run past a cut offscreen.
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden && state.playing && state.video) void togglePlay('document-hidden');
+      });
+      async function togglePlay(reason = 'user') {
+        if (document.hidden && !state.playing) return;
         state.previewSeekTarget = null;
         if ($("frameSeekStatus")) $("frameSeekStatus").textContent = "";
         if (!state.video) return;
+        // Resume an existing amplified-audio graph while still in the play
+        // gesture, before asynchronous decoder/metadata waits lose activation.
+        unlockPreviewAudio();
         const request = ++playRequestGeneration;
         if (shuttleTimer) {
           clearInterval(shuttleTimer);
@@ -712,6 +875,7 @@
         applyMediaPlaybackRate($("video"));
         applyMediaPlaybackRate($("videoAlt"));
         if (state.playing) {
+          globalThis.__clipAssistantRecordPreviewStop?.(typeof reason === 'string' ? reason : 'user');
           resetCutPrefetch();
           getActiveVideo().pause();
           getStandbyVideo()?.pause();
@@ -722,7 +886,19 @@
           $("play").textContent = "▶";
           return;
         }
+        const missingVideo=(state.videoLayers||[]).find(item=>item.missing && state.trackVisibility?.[item.trackId]!==false && state.currentTime>=item.start && state.currentTime<item.end);
+        const missingAudio=(state.audioAssets||[]).find(item=>item.missing && isTrackAudible(item.trackId||'audio') && state.currentTime>=item.start && state.currentTime<item.end);
+        const missingMain=state.video.missing && mainClips().some(item=>state.currentTime>=item.start && state.currentTime<item.end);
+        if(missingVideo || missingAudio || missingMain){
+          toast('原素材已移动或无法读取，请在素材区重新关联后播放。');return;
+        }
         stopComparisonPreview();
+        const preparationRequest=request;
+        await Promise.race([ensureNativeTrackPreview(),new Promise(resolve=>setTimeout(resolve,1200))]);
+        if(preparationRequest!==playRequestGeneration)return;
+        const nativePlan=nativeTrackPreviewPlan();
+        nativeTrackPreviewPlayback=nativePlan ? {key:nativePlan.key,value:currentNativeTrackPreview()} : null;
+        renderPreviewObjects(false);
         const playable = mainClips();
         if (previewAtTimelineEnd()) seekTimeline(0);
         const inClipAtPlay = playable.some(
@@ -741,11 +917,12 @@
         applyMediaPlaybackRate($("video"));
         applyMediaPlaybackRate($("videoAlt"));
         pendingPlayRequest = request;
-        const video = getActiveVideo(), sourceUrl = state.video.url;
+        const video = getActiveVideo(), sourceUrl = previewVideoUrl();
         const isCurrent = () => request === playRequestGeneration &&
-          state.playing && video === getActiveVideo() && state.video?.url === sourceUrl;
+          state.playing && video === getActiveVideo() && previewVideoUrl() === sourceUrl;
         const stopFailedPlay = (message) => {
           if (!isCurrent()) return;
+          globalThis.__clipAssistantRecordPreviewStop?.('play-start-failed');
           state.playing = false;
           gapPlayback = null;
           video.pause();
@@ -808,19 +985,40 @@
         $("play").textContent = "❚❚";
       }
 
+      function advanceAfterSourceEnd(video) {
+        if (!state.playing || primaryFrameLoad || video !== getActiveVideo() || gapPlayback) return;
+        state.currentTime = Math.min(Number(state.duration || 0), Math.max(Number(state.currentTime || 0), mapSourceTime(Number(video.currentTime || 0))));
+        if (previewAtTimelineEnd()) {
+          if (state.loopPlayback) { seekTimeline(0); video.play().catch(() => {}); }
+          else stopAtTimelineEnd();
+          return;
+        }
+        // A source ending is not necessarily the composition ending. Other
+        // tracks, a later source range, or an audio tail may still remain.
+        const next = mainClips().find(clip => clip.start > state.currentTime + 1e-7);
+        gapPlayback = {startTimeline:state.currentTime,startWall:performance.now(),gapEnd:next?.start ?? state.duration};
+        renderPreviewObjects(false);
+        syncPreviewAudio();
+        startPlaybackAnimationLoop();
+      }
       function wireVideoEvents(v) {
         if (!v) return;
         v.onloadedmetadata = () => {
           if (cutPrefetch?.video === v && v.dataset.sourceUrl === cutPrefetch.url) {
             if (Math.abs(Number(v.currentTime || 0) - cutPrefetch.target) > 0.008) v.currentTime = cutPrefetch.target;
-            else commitCutPrefetch(v);
+            else primeCutPrefetch();
             return;
           }
           if (!state.video || v !== getActiveVideo() ||
-              v.dataset.sourceUrl !== state.video.url || !Number.isFinite(v.duration)) return;
+              v.dataset.sourceUrl !== previewVideoUrl() || !Number.isFinite(v.duration)) return;
+          if (v.dataset.sourceUrl === state.video.proxyUrl) {restorePrimaryFrame(v);return;}
           const duration = Number(v.duration || 0);
           if (duration <= 0) return;
-          if (Math.abs(duration - state.sourceDuration) >= 0.01) {
+          // WebKit may report the video stream duration while ffprobe reports
+          // the container's longer audio tail. Keep the established edit clock;
+          // switching between them can resurrect a tiny removed main-track tail.
+          const knownDuration = Number(state.video.duration || state.sourceDuration || 0);
+          if (!(knownDuration > 0) && Math.abs(duration - state.sourceDuration) >= 0.01) {
             state.sourceDuration = duration;
             state.video.duration = duration;
             state.video.analysisPending = !!state.video.analysisJobId;
@@ -831,9 +1029,12 @@
           restorePrimaryFrame(v);
         };
         v.onseeked = () => {
-          if (cutPrefetch?.video === v) { commitCutPrefetch(v); return; }
+          if (cutPrefetch?.video === v) { primeCutPrefetch(); commitCutPrefetch(v); return; }
           if (!state.playing && v === getActiveVideo() && Number.isFinite(state.previewSeekTarget)) {
-            if (Math.abs(v.currentTime - state.previewSeekTarget) > 0.000001) { v.currentTime = state.previewSeekTarget; return; }
+            const tolerance = Math.max(.002, 0.5 / sourceFrameRate());
+            if (Math.abs(v.currentTime - state.previewSeekTarget) > tolerance && previewSeekRetries++ < 1) {
+              v.currentTime = state.previewSeekTarget; return;
+            }
             state.previewSeekTarget = null;
             if ($("frameSeekStatus")) $("frameSeekStatus").textContent = "";
             renderPreviewObjects(false);
@@ -849,7 +1050,7 @@
         v.onloadeddata = () => {
           if (cutPrefetch?.video === v) {
             if (Math.abs(Number(v.currentTime || 0) - cutPrefetch.target) > 0.008) v.currentTime = cutPrefetch.target;
-            else commitCutPrefetch(v);
+            else primeCutPrefetch();
             return;
           }
           restorePrimaryFrame(v);
@@ -857,14 +1058,22 @@
             beautyFrameRequest = requestAnimationFrame(drawBeautyPreview);
         };
         v.oncanplay = () => {
-          if (cutPrefetch?.video === v) { commitCutPrefetch(v); return; }
+          if (cutPrefetch?.video === v) { primeCutPrefetch(); commitCutPrefetch(v); return; }
           restorePrimaryFrame(v);
         };
         v.onerror = () => {
+          if(v===getActiveVideo() && state.video?.proxyUrl && v.dataset.sourceUrl===state.video.proxyUrl) {
+            globalThis.__clipAssistantRecordPreviewStop?.('proxy-decode-error',v.error?.code);
+            const time=state.currentTime;
+            state.video.proxyFailed=true;state.playing=false;resetCutPrefetch();
+            syncDualVideoSources(state.video.url);seekTimeline(time);
+            toast('预览代理无法播放，已切回原视频。');return;
+          }
           if (v !== getActiveVideo() || !v.getAttribute("src") ||
               v.dataset.sourceUrl !== state.video?.url) return;
           finishPrimaryFrameLoad(false);
           playRequestGeneration += 1;
+          globalThis.__clipAssistantRecordPreviewStop?.('source-decode-error',v.error?.code);
           state.playing = false;
           gapPlayback = null;
           syncPreviewAudio();
@@ -882,38 +1091,35 @@
             if (state.loopPlayback) {
               seekTimeline(0);
             } else {
-              state.playing = false;
-              v.pause();
-              getStandbyVideo()?.pause();
-              $("play").textContent = "▶";
+              stopAtTimelineEnd();
             }
           }
           syncPreviewAudio();
         };
-        v.onended = () => {
-          if (primaryFrameLoad || v !== getActiveVideo()) return;
-          if (state.loopPlayback) {
-            seekTimeline(0);
-            v.play().catch(() => {});
-          } else {
-            state.playing = false;
-            syncPreviewAudio();
-            renderPreviewObjects(false);
-            $("play").textContent = "▶";
-          }
-        };
+        v.onended = () => advanceAfterSourceEnd(v);
       }
       wireVideoEvents($("video"));
       wireVideoEvents($("videoAlt"));
       const previewAudioPlayers = new Map();
       let previewAudioContext = null;
       const previewMediaGainNodes = new WeakMap();
+      function unlockPreviewAudio() {
+        if (previewAudioContext && previewAudioContext.state !== 'running' && previewAudioContext.state !== 'closed')
+          previewAudioContext.resume().catch(error => console.warn('Preview audio resume failed:', error?.name || 'audio unavailable'));
+      }
       function previewGainNode(media) {
         const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
         if (!media || !AudioContextConstructor) return null;
         if (previewMediaGainNodes.has(media)) return previewMediaGainNodes.get(media);
         try {
           previewAudioContext ||= new AudioContextConstructor();
+          // Do not redirect an element until the amplification context can
+          // actually output sound. Until activation completes, the element
+          // retains its native audio path at up to 100% volume.
+          if (previewAudioContext.state !== 'running') {
+            unlockPreviewAudio();
+            if (previewAudioContext.state !== 'running') return null;
+          }
           const source = previewAudioContext.createMediaElementSource(media);
           const gain = previewAudioContext.createGain();
           source.connect(gain);
@@ -928,12 +1134,16 @@
       }
       function setPreviewMediaGain(media, value, muted = false) {
         const gainValue = clamp(Number(value || 0), 0, 8);
-        const node = previewGainNode(media);
+        // Normal volume needs no Web Audio graph. Creating a media source
+        // permanently redirects its sound through AudioContext, which WebKit
+        // can suspend even while the video itself continues playing.
+        const existing = previewMediaGainNodes.get(media);
+        const node = existing || (gainValue > 1 && !muted ? previewGainNode(media) : null);
         if (node && previewAudioContext) {
           media.volume = 1;
           media.muted = !!muted;
           node.gain.setTargetAtTime(muted ? 0 : gainValue, previewAudioContext.currentTime, 0.025);
-          if (previewAudioContext.state === "suspended") previewAudioContext.resume().catch(() => {});
+          unlockPreviewAudio();
         } else {
           media.volume = clamp(gainValue, 0, 1);
           media.muted = !!muted;
@@ -952,6 +1162,34 @@
           audition.textContent = "试听处理后";
         }
       }
+      function nativeLayerAudioBinding(video) {
+        video=video?._previewOriginal || video;
+        if(!video || video.missing || !video.url || !video.audioCodec) return null;
+        if(video.splicePlaybackMode && video.splicePlaybackMode!=='normal-audio')return null;
+        const candidates=(state.audioAssets||[]).filter(audio =>
+          !audio.missing && audio.path===video.path &&
+          (audio.linkedVideoId===video.id || video.linkedAudioId===audio.id ||
+            video.linkGroupId && video.linkGroupId===audio.linkGroupId) &&
+          audio.end > audio.start && audio.start >= video.start-1e-6 && audio.end <= video.end+1e-6 &&
+          Math.abs((Number(audio.sourceStart||0)-Number(video.sourceStart||0))-
+            (audio.start-video.start)*editRate(video,Number(state.audio.speed||1)))<1e-6 &&
+          Math.abs(editRate(audio,Number(state.audio.speed||1))-editRate(video,Number(state.audio.speed||1)))<1e-6);
+        if(candidates.length!==1)return null;
+        const audio=candidates[0];
+        // A processed/replaced soundtrack must retain its own media source.
+        if(audio.playbackAudioUrl && audio.playbackAudioUrl!==audio.url ||
+          audio.fxRack?.length || audio.pan || audio.spliceMuteOriginalAudio)return null;
+        if(state.denoiseEnabled && state.denoisedAudio?.url && !state.denoisedAudio.missing &&
+          (!state.denoisedAudio.sourcePath || state.denoisedAudio.sourcePath===video.path))return null;
+        if(state.trackVisibility?.[video.trackId]===false)return null;
+        return audio;
+      }
+      function nativeLayerAudioGain(video, audio, time=state.currentTime) {
+        if(!audio || !isTrackAudible(audio.trackId||'audio') || audio.muted || time<video.start || time>=video.end || time<audio.start || time>=audio.end)return 0;
+        if((state.audioMutes||[]).some(range=>time>=range.start && time<range.end))return 0;
+        if(typeof window.spliceMutedForVideoLayer==='function' && window.spliceMutedForVideoLayer(video.id,video.linkGroupId,time))return 0;
+        return Number(state.audio.volume??1)*Number(audio.volume??1)*clipFadeGain(audio,audio,time);
+      }
       function previewAudioPlayer(key, url) {
         let player = previewAudioPlayers.get(key);
         if (!player) {
@@ -967,6 +1205,20 @@
         }
         return player;
       }
+      function failPreviewAudio(error) {
+        if (!state.playing) return;
+        const code = String(error?.name || error?.code || 'AudioError');
+        globalThis.__clipAssistantRecordPreviewStop?.('audio-decode-error',code);
+        console.warn('Preview audio failed:', code);
+        try { window.chrome?.webview?.postMessage({type:'workflowDiagnostic',workflow:'previewAudio',stage:'playback',message:code}); } catch {}
+        state.playing = false;
+        gapPlayback = null;
+        getActiveVideo()?.pause(); getStandbyVideo()?.pause();
+        for (const media of [...previewAudioPlayers.values(), ...document.querySelectorAll('.layer-video-decoder')]) media.pause();
+        syncPreviewAudio();
+        $("play").textContent = "▶";
+        toast(`预览音轨播放失败（${code}），请检查音频素材或音频设备后重试`);
+      }
       function syncOneAudio(player, sourceTime, active, options = {}, generation = previewAudioSyncGeneration) {
         // Each decoder has one current intent. Metadata/seek/play callbacks
         // read that intent rather than reviving an obsolete clip request.
@@ -976,12 +1228,18 @@
           control = { identity: null, needsPosition: true, playPending: false, playToken: 0, desired: null };
           states.set(player, control);
           control.stop = () => { player.pause(); control.playToken++; control.playPending = false; };
+          control.fail = error => {
+            const desired = control.desired;
+            if (!desired?.active || desired.options.preload || desired.options.silent || Number(desired.options.volume ?? 1) <= 0) return;
+            failPreviewAudio(error);
+          };
+          player.addEventListener?.('error', () => control.fail(player.error || {name:'MediaError'}));
           control.apply = () => {
             const desired = control.desired;
             if (!desired) return;
             if (!desired.active) { control.stop(); return; }
+            if (player.error) { control.fail(player.error); return; }
             setPreviewMediaGain(player, Number(desired.options.volume ?? 1), !!desired.options.silent);
-            applyMediaPlaybackRate(player, Number(desired.options.speed ?? 1));
             if (player.readyState != null && player.readyState < 1) return;
             if (player.seeking) return;
             const drift = Math.abs(Number(player.currentTime || 0) - desired.time);
@@ -989,10 +1247,21 @@
               (typeof pendingPlayRequest === "undefined" || !pendingPlayRequest);
             // Discontinuous source mappings and explicit paused seeks are
             // exact; drift tolerance applies only within a running clip.
-            const tolerance = control.needsPosition || !shouldPlay ? 0.002 : 0.14;
+            const tolerance = control.needsPosition || !shouldPlay ? 0.002 : 0.25;
+            // Let an in-flight native play request finish. Repeatedly pausing
+            // and seeking it as the master advances can starve cold decoders.
+            if (shouldPlay && control.playPending && !control.needsPosition) return;
+            const offset = (desired.time - Number(player.currentTime || 0)) / Math.max(0.05, Number(desired.options.speed ?? 1));
+            const correctDrift = shouldPlay && !control.needsPosition && !player.paused && !desired.options.clockMaster && !desired.options.preload && desired.options.synchronizeRate!==false;
+            const correction = correctDrift && Math.abs(offset) > 0.012
+              ? Math.round(Math.max(0.95, Math.min(1.05, 1 + offset * 0.5)) * 200) / 200 : 1;
+            applyMediaPlaybackRate(player, Number(desired.options.speed ?? 1) * correction);
             const clockInRange = Number(player.currentTime || 0) >= Number(desired.options.minSource || 0) - 0.002;
             if (drift > tolerance && !(desired.options.clockMaster && shouldPlay && !control.needsPosition && clockInRange)) {
-              control.stop();
+              // A running decoder can seek without tearing down its native
+              // playback pipeline. Pausing every correction creates a cold
+              // start loop after a deleted range, for both audio and video.
+              if (control.needsPosition || !shouldPlay) control.stop();
               player.currentTime = desired.time;
               control.needsPosition = false;
               if (player.seeking) return;
@@ -1000,6 +1269,9 @@
             control.needsPosition = false;
             if (!shouldPlay) { control.stop(); return; }
             if (!player.paused || control.playPending) return;
+            // The timeline clock handles the end boundary. Calling play() on
+            // an ended layer would restart it at zero before the next RAF.
+            if (desired.options.clockMaster && player.ended) return;
             if (player.readyState != null && player.readyState < 2) return;
             control.playPending = true;
             const token = ++control.playToken;
@@ -1008,7 +1280,11 @@
               control.playPending = false;
               if (!control.desired?.active || control.desired.options.preload || (!state.playing && !rulerScrub)) player.pause();
               else if (player.paused) control.apply();
-            }).catch(() => { if (token === control.playToken) control.playPending = false; });
+            }).catch(error => {
+              if (token !== control.playToken) return;
+              control.playPending = false;
+              if (error?.name !== 'AbortError') control.fail(error);
+            });
           };
           for (const event of ["loadedmetadata", "loadeddata", "canplay", "seeked"])
             player.addEventListener?.(event, control.apply);
@@ -1050,7 +1326,7 @@
           if (!item) { syncOneAudio(player, 0, false, {}, generation); continue; }
           const rate = editRate(item, Number(state.audio.speed || 1));
           const preload = side !== lane.side;
-          const preroll = Math.min(0.2,Number(item.sourceStart || 0)/rate);
+          const preroll = Math.min(0.8 * Math.max(1, Number(state.playbackSpeed || 1)), Number(item.sourceStart || 0) / rate);
           const warming = preload && state.playing && item.start-time<=preroll;
           const sourceTime = Number(item.sourceStart || 0) + (preload ? -Math.min(item.start-time,preroll)*rate : Math.max(0, time - item.start) * rate);
           syncOneAudio(player, sourceTime, true, {
@@ -1077,8 +1353,10 @@
         return clamp(gain, 0, 1);
       }
       function syncPreviewAudio() {
+        if (state.backgroundEdit) return;
         if (cutPrefetch?.reached) {
-          for (const player of previewAudioPlayers.values()) player.pause();
+          for (const player of previewAudioPlayers.values())
+            syncOneAudio(player, 0, false);
           return;
         }
         const generation = ++previewAudioSyncGeneration;
@@ -1110,20 +1388,25 @@
             Number(state.audio.volume ?? 1) *
             Number(mainSettings?.volume ?? 1) *
             clipFadeGain(mainSettings, mainClip, state.currentTime);
-        const vMuted = !mainClip || !mainTrackVisible || !state.avLinked || !!mainMuted || !!denoisedAudio || !!rulerScrub;
+        const mainSharesVideo = !!mainClip && !!mainVideoClip &&
+          mainClip.start >= mainVideoClip.start-1e-6 && mainClip.end <= mainVideoClip.end+1e-6 &&
+          Math.abs((Number(mainClip.sourceStart||0)-mainClip.start*Number(state.audio.speed||1))-
+            (Number(mainVideoClip.sourceStart||0)-mainVideoClip.start*Number(state.audio.speed||1)))<1e-6;
+        const vMuted = !mainClip || !mainTrackVisible || !mainSharesVideo || !!mainMuted || !!denoisedAudio || !!rulerScrub;
         const active = getActiveVideo();
         const standby = getStandbyVideo();
         if (active) setPreviewMediaGain(active, mainGain, vMuted);
         // Decoder roles swap at every prefetched pause cut. Only the current
         // standby may be silenced/paused; videoAlt is sometimes the active one.
         if (standby && standby !== active) {
-          standby.pause(); setPreviewMediaGain(standby, 0, true);
+          if (cutPrefetch?.video !== standby || !cutPrefetch.warmRequested) standby.pause();
+          setPreviewMediaGain(standby, 0, true);
         }
         const main = previewAudioPlayer(
           "main",
           denoisedAudio?.url || state.video?.url || "",
         );
-        if (state.video && (!state.avLinked || denoisedAudio || rulerScrub)) {
+        if (state.video && (!mainSharesVideo || denoisedAudio || rulerScrub)) {
           const active = !!mainClip && mainTrackVisible;
           const sourceTime = mainClip
             ? Number(mainClip.sourceStart || 0) +
@@ -1136,12 +1419,20 @@
             speed: state.audio.speed,
           }, generation);
         } else {
-          main.dataset.syncGeneration = String(generation);
-          main.pause();
+          // Cancel decoder intent as well as playback. A late seeked/canplay
+          // callback must not revive the separate track after relinking.
+          syncOneAudio(main, 0, false, {}, generation);
         }
-        const activeIds = new Set(), lanes = new Map();
+        const activeIds = new Set(), lanes = new Map(), nativeAudioIds=new Set();
+        for(const clip of state.videoLayers||[]){
+          const audio=nativeLayerAudioBinding(clip);
+          if(!audio)continue;
+          nativeAudioIds.add(audio.id);
+          const decoder=$('visualLayer')?.querySelector(`.layer-video-decoder[data-id="${clip.id}"]`);
+          if(decoder){const gain=nativeLayerAudioGain(clip,audio);setPreviewMediaGain(decoder,gain,!!rulerScrub);}
+        }
         for (const asset of [...state.audioAssets].sort((a, b) => a.start - b.start)) {
-          if (!isTrackAudible(asset.trackId)) continue;
+          if (!isTrackAudible(asset.trackId) || nativeAudioIds.has(asset.id)) continue;
           const track = asset.trackId || "audio";
           let trackLanes = lanes.get(track);
           if (!trackLanes) { trackLanes = []; lanes.set(track, trackLanes); }

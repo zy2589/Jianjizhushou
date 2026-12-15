@@ -94,7 +94,7 @@
         grid-template-rows: 36px minmax(0, 1fr);
       }
       .timelinebody {
-        grid-template-columns: var(--track-label-width) 5px minmax(0, 1fr);
+        grid-template-columns: var(--side) 5px minmax(0, 1fr);
       }
       .ruler-spacer,
       .ruler-bar {
@@ -1638,7 +1638,7 @@
       }
       .timelinebar {
         height: var(--timeline-toolbar-h);
-        grid-template-columns: max(275px, var(--track-label-width)) 2px minmax(0, 1fr);
+        grid-template-columns: var(--side) 5px minmax(0, 1fr);
         border-bottom: 1px solid #0c0d0f;
         background: #1d1e22;
       }
@@ -1655,7 +1655,7 @@
       #selectTool.active, #trimTool.active, #bladeTool.active { color: #f2574f !important; background: transparent !important; border-color: transparent !important; }
       #snapToggle.active, #linkAV.active, #selectionFollowsPlayhead.active { color: #f4f4f5 !important; background: transparent !important; border-color: transparent !important; }
       .tool-separator { height: 27px; background: #3b3c41; margin: 0 7px; }
-      .timelinebody { grid-template-columns: max(275px, var(--track-label-width)) 4px minmax(0, 1fr); background: var(--timeline-bg); }
+      .timelinebody { grid-template-columns: var(--side) 5px minmax(0, 1fr); background: var(--timeline-bg); }
       .timeline-resizer { top: -5px; height: 10px; background: transparent; }
       .timeline-resizer:hover { background: transparent; }
       .timeline-resizer::after { top: 4px; width: 32px; height: 2px; border-radius: 1px; background: #55575e; transition: background-color 100ms ease; }

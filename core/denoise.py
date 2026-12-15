@@ -103,7 +103,7 @@ def _denoise_opening(
     )
     _run(
         [
-            str(denoiser), "--output-dir", str(enhanced_dir),
+            str(denoiser), "--compensate-delay", "--output-dir", str(enhanced_dir),
             "--atten-lim-db", str(attenuation_db), str(input_path),
         ], cwd=work, cancel=cancel,
     )
@@ -304,7 +304,7 @@ def denoise_video(
                     percent = int((chunk_index + 1) * 100 / chunk_count)
                     progress(f"降噪中 {percent}% · 声道 {channel + 1}/{actual_channels}")
                 denoiser_args = [
-                    str(denoiser), "--output-dir", str(enhanced_dir),
+                    str(denoiser), "--compensate-delay", "--output-dir", str(enhanced_dir),
                     "--atten-lim-db", str(attenuation_db),
                 ]
                 if strength >= 0.65:

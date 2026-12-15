@@ -119,7 +119,9 @@ function assignOverlapLanes(items = []) {
                   actionAttribute = action
                     ? ` data-script-action="${action}" data-script-issue="${escapeHtml(issueId)}"`
                     : "",
-                  tokenTitle = ['repeat','mismatch','addition','extra'].includes(word.issueType)
+                  tokenTitle = word.audioVerified && word.matchType === 'spoken_variant'
+                    ? '已由两种本地模型复听确认：保留实际口播（与正确文案不同）'
+                    : ['repeat','mismatch','addition','extra'].includes(word.issueType)
                     ? reviewClipTitle({type:word.issueType,spokenText:word.originalDisplay || word.display,expectedText:expected})
                     : "";
                 return `<span class="caption-token ${status}${actionClass}"${word.meaningReview ? ` data-meaning-word="${wordIndex}"` : ''}${actionAttribute}${tokenTitle ? ` title="${escapeHtml(tokenTitle)}"` : ""}>${escapeHtml(word.display)}</span>`;

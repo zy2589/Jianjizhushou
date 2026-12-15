@@ -1,4 +1,4 @@
-"""Windows video download assistant. Run with Python 3.10+."""
+"""Video download assistant with native macOS and Windows integrations."""
 import os
 import ctypes
 import html
@@ -24,6 +24,19 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs, urlencode, urljoin, urlsplit, urlunsplit, parse_qsl
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+# Keep dynamic downloader controls in sync with the bundled source on macOS.
+if sys.platform == 'darwin' and getattr(sys, 'frozen', False):
+    import importlib.util
+    _ui_spec = importlib.util.spec_from_file_location('desktop_ui', Path(__file__).with_name('desktop_ui.py'))
+    _ui = importlib.util.module_from_spec(_ui_spec)
+    _ui_spec.loader.exec_module(_ui)
+    sys.modules['desktop_ui'] = _ui
+    for _name in ('native_input', 'app_settings', 'color_picker'):
+        _spec = importlib.util.spec_from_file_location(_name, Path(__file__).with_name(_name + '.py'))
+        _module = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_module)
+        sys.modules[_name] = _module
+
 from app_settings import PALETTES, apply_appearance, read_settings, update_settings, settings_location, seed_user_data, rebase_local_fonts, sync_appearance, canva_page_cache_fallback_path
 from desktop_ui import icon_button, icon_menu, DarkPopupMenu, add_theme_menu, set_window_icon, ToolTip, bind_scale_wheel
 from template_translation import DEFAULT_LANGUAGE, LANGUAGES, language_code_for_name
@@ -526,6 +539,11 @@ def drive_item(url, name, temporary, folder, cancel, progress, cookie='', on_ret
         lock.release()
 
 
+from native_input import unicode_text, decode_unicode, command_label, validate_folder_name, browser_open_command, sheet_json_matrix, header_key, filename_component, download_filename
+from title_text import clean_title_text
+
+SCRIPT_HEADERS = {header_key(value) for value in ('正确文案','正确稿件','正确文本','文案内容','稿件','文案','correctscript','correcttext','script','correct manuscript','texte correct','texte','tèks kòrèk','tèks')}
+
 def extract_urls(text):
     text = html.unescape(text)
     matches = re.findall(r'https?://(?:(?!https?://)[^\s\x00-\x20\"\'<>“”‘’，。；、（）【】])+', text, re.I)
@@ -541,11 +559,8 @@ def extract_urls(text):
     return urls
 
 
-def clean_video_title(value):
-    """Remove Markdown asterisks and social hashtags from a video title."""
-    text = str(value or '').replace('＃', '#').replace('＊', '*')
-    text = text.split('#', 1)[0]
-    return text.replace('*', '').strip()
+def clean_video_title(value, language='auto'):
+    return clean_title_text(value,language)
 
 
 class _ClipboardLinkParser(HTMLParser):
@@ -575,8 +590,8 @@ class _ClipboardLinkParser(HTMLParser):
                 self.cell['links'].append(href)
             else:
                 self.standalone.append(href)
-        elif tag == 'br':
-            if self.cell is not None:
+        elif tag in ('br', 'p', 'div'):
+            if self.cell is not None and (tag == 'br' or self.cell['text']):
                 self.cell['text'].append('\n')
             else:
                 self.standalone_text.append('\n')
@@ -600,6 +615,7 @@ class _ClipboardLinkParser(HTMLParser):
 
 def clipboard_matrix(plain_text, fragment):
     """Parse copied cells while keeping their hidden rich-link targets."""
+    plain_text, fragment = unicode_text(plain_text), unicode_text(fragment)
     parser = _ClipboardLinkParser()
     try:
         parser.feed(fragment or '')
@@ -619,7 +635,7 @@ def clipboard_matrix(plain_text, fragment):
             visible = ''.join(parser.standalone_text).strip()
         return [[{'text': visible, 'links': links}]]
 
-    text = str(plain_text or '').replace('\r\n', '\n').replace('\r', '\n')
+    text = unicode_text(plain_text)
     if not text.strip():
         return []
     try:
@@ -635,13 +651,12 @@ def clipboard_field_rows(matrix):
     """Map a copied header row plus data rows to the download form fields."""
     if not matrix or not matrix[0]:
         return []
-    headers = [re.sub(r'[\s：:（）()_/-]+', '', str(cell.get('text', '')).casefold())
-               for cell in matrix[0]]
+    headers = [header_key(cell.get('text', '')) for cell in matrix[0]]
     columns = {}
 
     def find_column(field, aliases):
         for alias in aliases:
-            alias = re.sub(r'[\s：:（）()_/-]+', '', alias.casefold())
+            alias = header_key(alias)
             for index, header in enumerate(headers):
                 is_header = header == alias
                 if field == 'phone' and alias == '需求备注' and '需求备注' in header:
@@ -652,13 +667,13 @@ def clipboard_field_rows(matrix):
                     return index
         return None
 
-    columns['name'] = find_column('name', ('演员', '人名', '演员姓名', '人物', '姓名'))
-    columns['phone'] = find_column('phone', ('电话号码', '电话', '号码', '需求备注'))
+    columns['name'] = find_column('name', ('演员', '人名', '演员姓名', '人物', '姓名', 'name', 'actor', 'person', 'nom', 'non'))
+    columns['phone'] = find_column('phone', ('电话号码', '电话', '号码', '需求备注', 'phone', 'phone number', 'telephone', 'numéro de téléphone', 'nimewo telefòn', 'nimewo'))
     columns['title'] = find_column('title', ('文案标题', '视频名称', '标题', '拍摄文案中文',
-                                            '拍摄文案英文', '画面标题'))
+                                            '拍摄文案英文', '画面标题', 'title', 'video title', 'titre', 'tit'))
     columns['script'] = find_column('script', ('正确文案', '正确稿件', '正确文本', '文案内容',
-                                               '稿件', '文案', 'correctscript', 'correcttext', 'script'))
-    columns['link'] = find_column('link', ('拍摄视频链接', '视频链接地址', '视频链接', '视频URL'))
+                                               '稿件', '文案', 'correctscript', 'correcttext', 'script', 'correct manuscript', 'texte correct', 'texte', 'tèks kòrèk', 'tèks'))
+    columns['link'] = find_column('link', ('拍摄视频链接', '视频链接地址', '视频链接', '视频URL', 'video link', 'link', 'url', 'lien vidéo', 'lien', 'lyen videyo', 'lyen'))
     columns = {field: index for field, index in columns.items() if index is not None}
     if not columns:
         # A compact four-column paste without headers follows the download
@@ -704,8 +719,11 @@ def clipboard_link_groups(fragment):
 def _clipboard_diagnostic(message):
     """Write clipboard diagnostics without storing clipboard contents or URLs."""
     try:
-        profile = Path(os.environ.get('USERPROFILE') or Path.home())
-        log_dir = profile / 'Documents' / 'ChatGPT' / '剪辑助手' / '用户数据' / '运行配置' / 'logs'
+        if sys.platform == 'darwin':
+            log_dir = Path.home() / 'Library' / 'Logs' / '剪辑助手'
+        else:
+            profile = Path(os.environ.get('USERPROFILE') or Path.home())
+            log_dir = profile / 'Documents' / 'ChatGPT' / '剪辑助手' / '用户数据' / '运行配置' / 'logs'
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / ('clipboard-' + datetime.now().strftime('%Y%m%d') + '.log')
         with log_path.open('a', encoding='utf-8') as stream:
@@ -756,9 +774,7 @@ def _decode_clipboard_html(raw, cf_html=False):
             start, end = int(start_match.group(1)), int(end_match.group(1))
             if 0 <= start <= end <= len(raw):
                 raw = raw[start:end]
-    if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
-        return raw.decode('utf-16', 'replace').strip('\x00')
-    return raw.decode('utf-8-sig', 'replace').strip('\x00')
+    return decode_unicode(raw)
 
 
 def _clipboard_json_urls(raw):
@@ -766,7 +782,7 @@ def _clipboard_json_urls(raw):
     if not raw:
         return []
     try:
-        payload = json.loads(raw.decode('utf-8-sig', 'replace').strip('\x00'))
+        payload = json.loads(decode_unicode(raw))
     except (UnicodeError, ValueError, TypeError):
         return []
     urls = []
@@ -787,16 +803,71 @@ def _clipboard_json_urls(raw):
     return urls
 
 
-def _sheets_clipboard_json_fragment(raw):
-    urls = _clipboard_json_urls(raw)
-    if not urls:
+def _sheets_clipboard_json_fragment(raw, plain_text=''):
+    try:
+        matrix = sheet_json_matrix(json.loads(decode_unicode(raw)))
+    except (ValueError, UnicodeError, TypeError):
         return ''
-    anchors = ''.join(f'<a href="{html.escape(url, quote=True)}">link</a><br>' for url in urls)
-    return f'<table><tr><td>{anchors}</td></tr></table>'
+    if matrix is None:
+        # Unknown private formats have no reliable cell coordinates. Only a
+        # single plain-text cell can safely receive a single discovered URL.
+        cells = clipboard_matrix(plain_text, '')
+        urls = _clipboard_json_urls(raw)
+        if len(urls) != 1 or (cells and (len(cells) != 1 or len(cells[0]) != 1)):
+            _clipboard_diagnostic('private_format_unmapped')
+            return ''
+        matrix = [[{'text': plain_text, 'links': urls}]]
+    rows = []
+    for row in matrix:
+        cells = []
+        for cell in row:
+            text = html.escape(cell['text']).replace('\n', '<br>')
+            anchors = ''.join(f'<a href="{html.escape(url, quote=True)}"></a>' for url in cell['links'])
+            cells.append(f'<td>{text}{anchors}</td>')
+        rows.append('<tr>' + ''.join(cells) + '</tr>')
+    return '<table>' + ''.join(rows) + '</table>'
+
+
+def read_clipboard_text(widget):
+    """Use Cocoa Unicode text on macOS instead of Tk's legacy text conversion."""
+    if sys.platform == 'darwin':
+        try:
+            from AppKit import NSPasteboard
+            board = NSPasteboard.generalPasteboard()
+            for kind in ('public.utf8-plain-text', 'public.utf16-plain-text', 'public.utf16-external-plain-text', 'NSStringPboardType', 'public.url'):
+                value = board.stringForType_(kind)
+                if value is not None:
+                    return unicode_text(value)
+        except ValueError:
+            raise
+        except Exception:
+            _clipboard_diagnostic('mac_plain_read_failed')
+    return unicode_text(widget.clipboard_get())
+
+
+def _read_macos_clipboard_html():
+    try:
+        from AppKit import NSPasteboard
+        board = NSPasteboard.generalPasteboard()
+        fragment = board.stringForType_('public.html')
+        if fragment:
+            return str(fragment)
+        for kind in board.types() or []:
+            if 'google' in str(kind).lower() or 'sheets' in str(kind).lower():
+                data = board.dataForType_(kind)
+                if data is not None:
+                    fragment = _sheets_clipboard_json_fragment(bytes(data), str(board.stringForType_('public.utf8-plain-text') or ''))
+                    if fragment:
+                        return fragment
+    except Exception:
+        _clipboard_diagnostic('mac_rich_read_failed')
+    return ''
 
 
 def read_clipboard_html():
     """Read rich Windows clipboard HTML, with a Google Sheets link-chip fallback."""
+    if sys.platform == 'darwin':
+        return _read_macos_clipboard_html()
     if os.name != 'nt':
         return ''
     import ctypes
@@ -951,7 +1022,7 @@ def plan_link_fill(text, current_links):
 
 def folder_name(person, title):
     def clean(value):
-        value = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '', value).strip().rstrip('. ')
+        value = filename_component(value)
         if not value:
             raise ValueError('清理特殊字符后名称为空，请填写人名和视频名称')
         return value
@@ -959,7 +1030,7 @@ def folder_name(person, title):
 
 
 def media_name(person, title, generated_at=None, fallback='未命名'):
-    """Build a readable, collision-resistant name that fits common Windows paths."""
+    """Build a readable, collision-resistant name that fits portable path lengths."""
     person = str(person or '').strip() or fallback
     title = str(title or '').strip() or '引流'
     generated_at = generated_at or datetime.now()
@@ -972,7 +1043,7 @@ def media_name(person, title, generated_at=None, fallback='未命名'):
 
 
 def video_output_filename(source_name):
-    """Keep a video's downloaded source filename, cleaning only Windows-invalid characters."""
+    """Keep a video's downloaded source filename, using the current platform naming rules."""
     return safe_video_filename(Path(str(source_name)).name)
 
 
@@ -1052,14 +1123,7 @@ def local_video_files(folder):
 
 
 def safe_video_filename(name):
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '', str(name)).strip().rstrip('. ')
-    if not name or name in ('.', '..'):
-        name = 'video.mp4'
-    stem, suffix = os.path.splitext(name)
-    if stem.split('.')[0].upper() in {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{i}' for i in range(1, 10)), *(f'LPT{i}' for i in range(1, 10))}:
-        stem = '_' + stem
-    # Leave room for downloader partial-file suffixes and Windows path limits.
-    return stem[:100].rstrip('. ') + suffix[:16]
+    return download_filename(name)
 
 
 def unwrap(url):
@@ -1067,6 +1131,17 @@ def unwrap(url):
         parts = urlparse(url)
         if parts.scheme not in ('http', 'https') or not parts.hostname:
             raise ValueError('请输入完整的 http 或 https 链接')
+        if parts.hostname in ('google.com', 'www.google.com', 'google.fr', 'www.google.fr') and parts.path == '/url':
+            query = parse_qs(parts.query)
+            target = (query.get('url') or query.get('q') or [None])[0]
+            if target:
+                url = target
+                continue
+        if parts.hostname.endswith('.safelinks.protection.outlook.com'):
+            target = parse_qs(parts.query).get('url', [None])[0]
+            if target:
+                url = target
+                continue
         if parts.hostname in ('l.facebook.com', 'lm.facebook.com', 'l.instagram.com'):
             target = parse_qs(parts.query).get('u', [None])[0]
             if target:
@@ -1103,11 +1178,7 @@ def checked_public_redirects(url, session=None, max_redirects=5):
 
 
 def destination(base, name):
-    name = name.strip()
-    if not name or name in ('.', '..') or re.search(r'[<>:"/\\|?*\x00-\x1f]', name) or name.endswith(('.', ' ')):
-        raise ValueError('文件夹名称为空或包含不允许的字符')
-    if name.split('.')[0].upper() in {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{i}' for i in range(1, 10)), *(f'LPT{i}' for i in range(1, 10))}:
-        raise ValueError('此文件夹名称是 Windows 保留名称')
+    name = validate_folder_name(name)
     return Path(base).expanduser().resolve() / name
 
 
@@ -1243,12 +1314,12 @@ class App:
         style = ttk.Style(root)
         if not self.embedded:
             style.theme_use('clam')
-            style.configure('.', font=('Microsoft YaHei UI', 10))
+            style.configure('.', font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI', 10))
             style.configure('TButton', padding=3)
         topbar = ttk.Frame(self.host, padding=(10, 3), style='Toolbar.TFrame')
         topbar.pack(fill='x')
         ttk.Label(topbar, text='下载任务', style='Toolbar.TLabel',
-                  font=('Microsoft YaHei UI', 10, 'bold')).pack(side='left', padx=6)
+                  font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI', 10, 'bold')).pack(side='left', padx=6)
         self.refresh_button = ttk.Button(topbar, text='刷新', command=self.refresh_task_list,
                                          takefocus=False)
         self.refresh_button.pack(side='right', padx=(0, 6))
@@ -1269,7 +1340,7 @@ class App:
             text_row, height=3, width=1, wrap='word',
             background=dark_palette['field'], foreground=dark_palette['fg'],
             insertbackground=dark_palette['fg'], selectbackground=dark_palette['select'],
-            selectforeground='#ffffff', font=('Segoe UI', 10), undo=True,
+            selectforeground='#ffffff', font=('Helvetica' if sys.platform == 'darwin' else 'Segoe UI', 10), undo=True,
             relief='flat', borderwidth=0, highlightthickness=1,
             highlightbackground=dark_palette['border'],
             highlightcolor=dark_palette['border'], padx=10, pady=8,
@@ -1365,7 +1436,7 @@ class App:
                                   style='FlatRefresh.TButton',cursor='hand2',
                                   command=lambda key=field:self.clear_task_column(key))
                 button.pack(side='left',padx=(2,0),fill='y')
-                ToolTip(button,f'清空“{label_text}”整列内容；不影响其他列，可用 Ctrl+Z 恢复。')
+                ToolTip(button,f'清空“{label_text}”整列内容；不影响其他列，可用 {command_label()}Z 恢复。')
                 self.column_refresh_buttons.append(button)
             else:
                 ttk.Label(self.row_form, text=text, style='Muted.TLabel').grid(
@@ -1396,6 +1467,12 @@ class App:
         ttk.Button(self.completion_actions, text='打开剪辑功能', command=self._open_editor,
                    style='Primary.TButton').pack(side='left', padx=(0, 6))
         more, menu = icon_menu(topbar, 'more', '更多设置')
+        # On Mac this menu uses text, so it must match the adjacent text button
+        # rather than the larger icon font. Reserve space for '已刷新' too.
+        if sys.platform == 'darwin':
+            more.configure(style='TButton', width=6)
+            self.refresh_button.configure(style='TButton', width=6)
+        self.more_button=more
         more.pack(side='right')
         browser_login = DarkPopupMenu(menu, PALETTES['深色'])
         for browser, label in (('edge', 'Microsoft Edge'), ('chrome', 'Google Chrome'),
@@ -1441,8 +1518,13 @@ class App:
             variable.trace_add('write',lambda *_:self.record_edit())
         self.bulk_text.bind('<<Modified>>', self.bulk_changed)
         self.bulk_text.bind('<<Paste>>', self.paste_rich_links, add='+')
+        self.bind_mac_paste(self.bulk_text)
         for widget in [self.bulk_text, *self.input_entries, *self.title_layout_picks, *self.denoise_picks]:
             widget.bind('<Control-z>', lambda event: self.restore_edit(False))
+            if sys.platform == 'darwin':
+                widget.bind('<Command-z>', lambda event: self.restore_edit(False))
+                widget.bind('<Command-Shift-Z>', lambda event: self.restore_edit(True))
+                widget.bind('<Command-a>', self.select_all)
             widget.bind('<Control-y>', lambda event: self.restore_edit(True))
             widget.bind('<Control-Shift-Z>', lambda event: self.restore_edit(True))
             widget.bind('<Control-a>', self.select_all)
@@ -1534,6 +1616,20 @@ class App:
     def _open_cutout(self):
         if self.cutout_callback:
             self.cutout_callback()
+            return
+        windows = [item for item in getattr(self, '_standalone_cutouts', []) if item.window.winfo_exists()]
+        self._standalone_cutouts = windows
+        if len(windows) >= 2:
+            windows[-1].window.lift()
+            self.status.config(text='最多同时打开两个抠图窗口。')
+            return
+        try:
+            from core.rotoscope import RotoscopeWindow
+            self.cutout_semaphore = getattr(self, 'cutout_semaphore', threading.Semaphore(2))
+            editor = RotoscopeWindow(self)
+            windows.append(editor)
+        except Exception as exc:
+            messagebox.showerror('无法打开抠图区域', str(exc), parent=self.root)
 
     def destroy_embedded(self):
         if not self.embedded or self._stopped:
@@ -1628,7 +1724,7 @@ class App:
         script_entry=ttk.Entry(row,textvariable=script,width=20,justify='left',style='Cell.TEntry')
         script_entry.grid(row=grid_row+1,column=5,sticky='ew',padx=3,pady=4)
         script_entry.bind('<<Paste>>',lambda event,i=index:self.paste_script_values(event,i),add='+')
-        ToolTip(script_entry,'可输入或粘贴较长的正确文案；单行显示，内容超出时可横向查看。勾选建工程后会自动执行“自动校对文案”。')
+        ToolTip(script_entry,'直接在本行输入或粘贴正确文案，保留段落、重音字母和标点，无需打开编辑窗口。勾选建工程后会在后台自动校对文案。')
         self.script_entries.append(script_entry)
         link_entry=ttk.Entry(row,textvariable=link,width=10,justify='left',style='Cell.TEntry')
         link_entry.grid(row=grid_row+1,column=6,sticky='ew',padx=3,pady=4)
@@ -1637,6 +1733,8 @@ class App:
         page_entry=ttk.Combobox(row,textvariable=language,values=list(LANGUAGES),state='normal',width=8,style='Cell.TCombobox')
         page_entry.grid(row=grid_row+1,column=7,sticky='ew',padx=3,pady=4)
         page_entry.bind('<<ComboboxSelected>>',lambda _,i=index:self.preview_page(i))
+        for editable in (name_entry, phone_entry, title_entry, script_entry, link_entry, page_entry):
+            self.bind_mac_paste(editable)
         denoise_pick=ttk.Combobox(row,textvariable=denoise,
                                   values=['全局']+[f'{value}%' for value in range(0,101)],
                                   state='readonly',width=5,style='Cell.TCombobox')
@@ -1660,7 +1758,7 @@ class App:
         for entry in (name_entry,title_entry,link_entry):
             entry.bind('<FocusIn>',lambda _,i=index:self.preview_folder(i))
             entry.bind('<KeyRelease>',lambda _,i=index:self.preview_folder(i),add='+')
-        title_entry.bind('<Leave>',lambda _:self.schedule_title_preview_close(),add='+')
+        title_entry.bind('<Escape>',lambda _:self._dismiss_title_editor(),add='+')
         title_entry.bind('<FocusOut>',lambda _,i=index:self.clean_title_field(i),add='+')
         title_entry.bind('<KeyRelease>',lambda _,i=index:self._schedule_title_cleanup(i),add='+')
         title_entry.bind('<FocusIn>',lambda _,i=index:self.root.after_idle(lambda:self.schedule_title_preview(i,0)),add='+')
@@ -1683,6 +1781,10 @@ class App:
             script.trace_add('write',lambda *_:self._schedule_script_edit())
             for widget in (name_entry,phone_entry,title_entry,script_entry,link_entry,page_entry):
                 widget.bind('<Control-z>',lambda event:self.restore_edit(False))
+                if sys.platform == 'darwin':
+                    widget.bind('<Command-z>',lambda event:self.restore_edit(False))
+                    widget.bind('<Command-Shift-Z>',lambda event:self.restore_edit(True))
+                    widget.bind('<Command-a>',self.select_all)
                 widget.bind('<Control-y>',lambda event:self.restore_edit(True))
                 widget.bind('<Control-Shift-Z>',lambda event:self.restore_edit(True))
                 widget.bind('<Control-a>',self.select_all)
@@ -1720,6 +1822,12 @@ class App:
         if index is not None and self.title_preview_index==index:
             self.schedule_title_preview(index,180)
 
+    def _title_language_for_row(self, index):
+        try:
+            return self.selected_template_language_code(index)
+        except (AttributeError, IndexError, tk.TclError):
+            return 'auto'
+
     def clean_title_field(self, index):
         if 0 <= index < len(self.title_clean_after):
             pending=self.title_clean_after[index]
@@ -1729,12 +1837,13 @@ class App:
                 self.title_clean_after[index]=None
         title = self.rows[index][1]
         raw = title.get()
-        cleaned = clean_video_title(raw)
+        language=self._title_language_for_row(index)
+        cleaned = clean_video_title(raw,language)
         if cleaned != raw:
             manual_lines = self.title_manual_lines[index]
             if manual_lines is not None:
                 from local_design import normalize_manual_title_lines
-                manual_text = clean_video_title('\n'.join(manual_lines))
+                manual_text = clean_video_title('\n'.join(manual_lines),language)
                 candidates = [line.strip() for line in manual_text.splitlines() if line.strip()]
                 try:
                     manual_lines = normalize_manual_title_lines(cleaned, candidates)
@@ -1743,16 +1852,18 @@ class App:
             self.record_edit()
             was_paused = self.history_paused
             self.history_paused = True
+            # The title variable's write trace remaps both foreground and
+            # background ranges. Let it run once against title_last_values.
             self.title_manual_lines[index] = manual_lines
             entry=self.title_entries[index]
-            try:cursor=len(clean_video_title(raw[:entry.index(tk.INSERT)]))
+            try:cursor=len(clean_video_title(raw[:entry.index(tk.INSERT)],language))
             except (tk.TclError,AttributeError):cursor=len(cleaned)
             title.set(cleaned)
             try:entry.icursor(min(cursor,len(cleaned)))
             except (tk.TclError,AttributeError):pass
             self.history_paused = was_paused
             self.record_edit()
-            self.status.config(text='已清理视频名称中的星号和 # 标签。')
+            self.status.config(text='已清理标题外层引号、格式符号和 # 标签，并规范标点。')
 
     def _schedule_title_cleanup(self,index):
         if not 0 <= index < len(self.title_clean_after):return
@@ -1857,7 +1968,7 @@ class App:
             for old_start,new_start,length in matcher.get_matching_blocks():
                 left=max(start,old_start);right=min(end,old_start+length)
                 if left<right:mapped.append((new_start+left-old_start,new_start+right-old_start,color))
-        return ClipAssistant._merge_title_ranges(mapped)
+        return App._merge_title_ranges(mapped)
 
     @staticmethod
     def _merge_title_ranges(ranges):
@@ -1920,15 +2031,23 @@ class App:
         if panel is None or not panel.winfo_exists():return
         for child in panel.winfo_children():child.destroy()
         for index,color in enumerate(self.title_color_swatches[:16]):
-            chip=tk.Button(panel,text=' ',width=2,height=1,background=color,activebackground=color,
-                           relief='flat',bd=0,highlightthickness=1,highlightbackground='#70757d',
-                           cursor='hand2',command=lambda chosen=color:self._apply_title_color(self.title_preview_index,chosen))
+            chip=tk.Canvas(panel,width=42,height=22,background=color,
+                           bd=0,highlightthickness=1,highlightbackground='#70757d',
+                           cursor='hand2',takefocus=True)
             chip.grid(row=index//8,column=index%8,padx=2,pady=2,sticky='ew')
+            chip.bind('<Button-1>',lambda _event,chosen=color:self._apply_title_color(self.title_preview_index,chosen))
+            chip.bind('<Return>',lambda _event,chosen=color:self._apply_title_color(self.title_preview_index,chosen))
+            chip.bind('<space>',lambda _event,chosen=color:self._apply_title_color(self.title_preview_index,chosen))
             chip.bind('<Button-3>',lambda _event,chosen=color:self._remove_title_color(chosen))
-        add=tk.Button(panel,text='+',width=3,background='#292d31',foreground='#f0f2f4',
-                      activebackground='#3a4046',activeforeground='#ffffff',relief='flat',
-                      highlightthickness=1,highlightbackground='#555b63',cursor='hand2',
-                      command=self._add_title_color)
+            if sys.platform == 'darwin':
+                chip.bind('<Button-2>',lambda _event,chosen=color:self._remove_title_color(chosen))
+                chip.bind('<Control-Button-1>',lambda _event,chosen=color:self._remove_title_color(chosen))
+        add=tk.Canvas(panel,width=42,height=24,background='#292d31',
+                      bd=0,highlightthickness=1,highlightbackground='#555b63',
+                      cursor='hand2',takefocus=True)
+        add.create_text(21,12,text='+',fill='#f0f2f4',font=('Helvetica',16))
+        add.bind('<Button-1>',lambda _event:self._add_title_color())
+        add.bind('<Return>',lambda _event:self._add_title_color())
         add.grid(row=0,column=8,rowspan=2,padx=(5,0),sticky='ns')
 
     def _title_font_changed(self,_event=None):
@@ -1972,24 +2091,37 @@ class App:
     def refresh_active_title_preview(self):
         self.refresh_title_preview(self.title_preview_index)
 
+    def _dismiss_title_editor(self):
+        self.cancel_title_preview_close()
+        self.root.focus_set()
+        self.hide_title_preview()
+
+    def _title_editor_outside_click(self,event):
+        popup=self.title_preview_popup
+        if popup is None or self.title_preview_index is None:return
+        widget=event.widget
+        if widget is self.title_entries[self.title_preview_index]:return
+        try:
+            current = widget
+            while current is not None:
+                if current is popup:return
+                current = getattr(current, 'master', None)
+            picker = self.title_preview_font_pick
+            if picker is not None and str(widget).startswith(str(picker) + '.popdown'):return
+        except (AttributeError,tk.TclError):pass
+        self._dismiss_title_editor()
+
     def schedule_title_preview_close(self):
-        # The ttk combobox list is a separate native popup window. When it opens,
-        # the pointer leaves this override-redirect preview; keep the preview
-        # alive long enough for a font choice to complete.
-        if self.title_font_interaction or self._title_preview_has_focus():
-            return
+        # Editing is explicit: stay open while moving between the entry and
+        # popup, close on an outside click or Escape.
+        return
+
+    def hide_title_preview(self):
+        self.title_preview_hide_after=None
         if self.title_preview_after is not None:
             try:self.root.after_cancel(self.title_preview_after)
             except tk.TclError:pass
             self.title_preview_after=None
-        if self.title_preview_hide_after is not None:
-            try:self.root.after_cancel(self.title_preview_hide_after)
-            except tk.TclError:pass
-        self.title_preview_hide_after=self.root.after(420,self.hide_title_preview)
-
-    def hide_title_preview(self):
-        self.title_preview_hide_after=None
-        if self._title_preview_has_focus():return
         if self.title_preview_render_after is not None:
             try:self.root.after_cancel(self.title_preview_render_after)
             except tk.TclError:pass
@@ -2015,29 +2147,21 @@ class App:
         except tk.TclError:
             return False
 
-    def title_preview_design(self,index):
-        from page_cache import page_design,read_pages,read_style,page_number_for_position
-        theme=self.theme.get();layout=self.layout.get()
-        language_code=self.selected_template_language_code(index)
-        position=self.page_vars[index].get().strip()
-        design=None
-        if position:
-            pages=read_pages(self.cache_path)
-            try:number=page_number_for_position(pages,position,language_code)
-            except ValueError:number=None
-            if number is not None:
-                try:
-                    design=page_design(pages,number,theme,layout,read_style(self.cache_path),
-                                       phone_override=self.supplied_phone(index))
-                except ValueError:
-                    design=page_design(pages,number,theme,layout,read_style(self.cache_path))
-        if design is None:
-            design={'footer':'','phone':'','theme':theme,'layout':layout,'top':850,
-                    'background':'#ffffff','radius':22,'padding':16,
-                    'lines':[{'size':52,'bold':True,'runs':[]}]}
-            design.update(read_style(self.cache_path))
-            design.update(theme=theme,layout=layout)
-        design['template_language']=language_code
+    def title_preview_design(self,index,*,allow_title_only=False):
+        from page_cache import read_pages, read_style, row_design
+        style=read_style(self.cache_path)
+        language=self.selected_template_language_code(index)
+        try:
+            design=row_design(read_pages(self.cache_path),self.page_vars[index].get().strip() or "1",
+                              language,self.theme.get(),self.layout.get(),style,self.supplied_phone(index))
+        except ValueError as exc:
+            if not allow_title_only or not self.rows[index][1].get().strip():raise
+            # Editing an original title is independent of contact-template
+            # availability. This fallback is preview-only; export stays strict.
+            design=dict(style or {})
+            design.update(theme=self.theme.get(),layout=self.layout.get(),template_language=language,
+                          footer='',phone='',phone_input='',footer_roles=[],footer_styles=[],
+                          _title_preview_warning=str(exc))
         override={'1行':'单行','2行':'两行','3行':'三行','4行':'四行'}.get(self.title_layout_vars[index].get())
         if override:
             design['layout']=override;design['layout_exact']=True
@@ -2123,25 +2247,28 @@ class App:
                 or self.title_preview_image_label is None):return
         raw_title=self.rows[index][1].get()
         title=raw_title.strip()
-        if not title:
+        if not title and not self.phone_vars[index].get().strip():
             self._sync_title_manual_editor([])
             self.title_preview_heading.config(text=f'第 {index+1} 行 · 标题预览')
-            self.title_preview_image_label.config(image='',text='输入标题后显示最终排版')
+            self.title_preview_image_label.config(image='',text='输入标题或号码后显示最终排版')
             self.title_preview_photo=None
             return
         try:
             from local_design import replace_title,render
             from PIL import Image,ImageTk
-            design_for_font=self.title_preview_design(index)
+            design_for_font=self.title_preview_design(index,allow_title_only=True)
             template=self._decorate_title_design(design_for_font,index,raw_title)
             design=replace_title(template,title,self.selected_template_language_code(index))
             lines=[''.join(run['text'] for run in line['runs']) for line in design['lines']]
             self._sync_title_manual_editor(lines)
             image=render(design,output_size=self.resolution.get())
             self.title_preview_heading.config(text=f'第 {index+1} 行 · {len(design["lines"])} 行标题')
-            if self.title_preview_hint is not None and self.title_manual_lines[index] is None:
-                self.title_preview_hint.configure(text='每行一段；只调整换行，文字需与标题一致（最多 4 行）')
-            image.thumbnail((180,320),Image.Resampling.LANCZOS)
+            if self.title_preview_hint is not None:
+                hint='每行一段；只调整换行，文字需与标题一致（最多 4 行）'
+                if design.get('_title_preview_warning'):
+                    hint+='\n当前仅预览标题；'+design['_title_preview_warning']
+                self.title_preview_hint.configure(text=hint,wraplength=400)
+            image.thumbnail((180,320),Image.Resampling.BOX if design.get('theme')=='黑天' else Image.Resampling.LANCZOS)
             self.title_preview_photo=ImageTk.PhotoImage(image,master=popup)
             self.title_preview_image_label.config(image=self.title_preview_photo,text='')
         except Exception as exc:
@@ -2170,7 +2297,7 @@ class App:
             if not self.title_font_interaction and not self._title_preview_has_focus():
                 try:
                     title=self.rows[index][1].get().strip()
-                    design=self.title_preview_design(index) if title else {}
+                    design=self.title_preview_design(index,allow_title_only=True) if title else {}
                     current_font=self.title_font_paths[index] or design.get('font_path','')
                     selected=next((name for name,path in self.title_font_choices.items()
                                    if path==current_font),'模板默认')
@@ -2211,7 +2338,7 @@ class App:
                            highlightthickness=1,highlightbackground='#7c848e')
             frame.pack()
             self.title_preview_heading=tk.Label(frame,text='',anchor='w',
-                background='#30343a',foreground='white',font=('Microsoft YaHei UI',10,'bold'))
+                background='#30343a',foreground='white',font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI',10,'bold'))
             self.title_preview_heading.pack(fill='x',pady=(0,5))
             self.title_preview_font_var=tk.StringVar(master=popup,value='模板默认')
             font_row=ttk.Frame(frame)
@@ -2228,7 +2355,7 @@ class App:
             manual_row=tk.Frame(frame,background='#30343a')
             manual_row.pack(fill='x',pady=(0,5))
             manual_label=tk.Label(manual_row,text='手动分行',anchor='w',
-                background='#30343a',foreground='#c2c7cf',font=('Microsoft YaHei UI',9))
+                background='#30343a',foreground='#c2c7cf',font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI',9))
             manual_label.pack(anchor='w')
             manual_controls=tk.Frame(manual_row,background='#30343a')
             manual_controls.pack(fill='x')
@@ -2236,19 +2363,17 @@ class App:
                 manual_controls,height=4,width=34,wrap='word',
                 background='#1c1f23',foreground='#f0f2f4',insertbackground='#f0f2f4',
                 selectbackground='#3d668f',selectforeground='#ffffff',
-                font=('Microsoft YaHei UI',9),relief='flat',borderwidth=0,
+                font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI',9),relief='flat',borderwidth=0,
                 highlightthickness=1,highlightbackground='#555b63',
                 padx=6,pady=4,undo=True)
             self.title_preview_manual_text.pack(side='left',fill='x',expand=True)
             self.title_preview_manual_text.bind('<<Modified>>',self._title_manual_text_modified,add='+')
             self.title_preview_manual_text.bind('<FocusIn>',lambda _:self.cancel_title_preview_close(),add='+')
             self.title_preview_manual_text.bind('<FocusOut>',lambda _:self.root.after_idle(self.schedule_title_preview_close),add='+')
-            reset_manual=tk.Button(manual_controls,text='自动分行',command=self._reset_title_manual_lines,
-                background='#292d31',foreground='#f0f2f4',activebackground='#3a4046',
-                activeforeground='#ffffff',relief='flat',cursor='hand2',padx=6)
+            reset_manual=ttk.Button(manual_controls,text='自动分行',command=self._reset_title_manual_lines)
             reset_manual.pack(side='left',padx=(5,0))
             style_hint=tk.Label(frame,text='选中标题文字后点色块改色 · 右键删除 · ＋添加预设',anchor='w',
-                background='#30343a',foreground='#c2c7cf',font=('Microsoft YaHei UI',9))
+                background='#30343a',foreground='#c2c7cf',font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI',9))
             style_hint.pack(fill='x',pady=(0,2))
             self.title_preview_palette=tk.Frame(frame,background='#30343a')
             self.title_preview_palette.pack(fill='x',pady=(0,5))
@@ -2257,25 +2382,31 @@ class App:
             preview_image_frame.pack()
             preview_image_frame.pack_propagate(False)
             self.title_preview_image_label=tk.Label(preview_image_frame,text='',background='#454a51',
-                foreground='#e5e7eb',font=('Microsoft YaHei UI',10),justify='center')
+                foreground='#e5e7eb',font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI',10),justify='center',wraplength=170)
             self.title_preview_image_label.pack(fill='both',expand=True)
             self.title_preview_hint=tk.Label(frame,text='每行一段；只调整换行，文字需与标题一致（最多 4 行）',anchor='w',
-                background='#30343a',foreground='#c2c7cf',font=('Microsoft YaHei UI',9))
+                background='#30343a',foreground='#c2c7cf',font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI',9))
             self.title_preview_hint.pack(fill='x',pady=(5,0))
             for widget in (popup,frame,self.title_preview_heading,preview_image_frame,self.title_preview_image_label,
                            self.title_preview_hint,font_row,self.title_preview_font_pick,
                            manual_row,manual_label,manual_controls,self.title_preview_manual_text,reset_manual,
                            style_hint,self.title_preview_palette):
                 widget.bind('<Enter>',lambda _:self.cancel_title_preview_close(),add='+')
-                widget.bind('<Leave>',lambda _:self.schedule_title_preview_close(),add='+')
+                widget.bind('<Escape>',lambda _:self._dismiss_title_editor(),add='+')
                 widget.bind('<FocusIn>',lambda _:self.cancel_title_preview_close(),add='+')
                 widget.bind('<FocusOut>',lambda _:self.root.after_idle(self.schedule_title_preview_close),add='+')
             self.title_preview_popup=popup
+            if not getattr(self,'_title_outside_bound',False):
+                self.root.bind_all('<ButtonPress-1>',self._title_editor_outside_click,add='+')
+                self._title_outside_bound=True
+            popup.bind('<Escape>',lambda _:self._dismiss_title_editor(),add='+')
         raw_title=self.rows[index][1].get()
         title=raw_title.strip()
+        if created or previous_index!=index:
+            self._sync_title_manual_editor(self.title_manual_lines[index] or raw_title.splitlines())
         if not title:
             self.title_preview_heading.config(text=f'第 {index+1} 行 · 标题预览')
-            self.title_preview_image_label.config(image='',text='输入标题后显示最终排版')
+            self.title_preview_image_label.config(image='',text='输入标题或号码后显示最终排版')
             self.title_preview_photo=None
             self._sync_title_manual_editor([])
         elif created or previous_index!=index or self.title_preview_photo is None:
@@ -2375,6 +2506,8 @@ class App:
         self.background_vars[index].set(False)
         self.title_font_paths[index]=''
         self.title_color_ranges[index]=[]
+        self.title_background_ranges[index]=[]
+        self.title_effects[index]=''
         self.title_last_values[index]=''
         self.title_selection_ranges[index]=None
         self.title_manual_lines[index]=None
@@ -2389,7 +2522,7 @@ class App:
         self.history_paused=False
         self.record_edit()
         if self.title_preview_index==index:self.hide_title_preview()
-        self.status.config(text=f'第 {index+1} 行已清空；已下载文件保留，可用 Ctrl+Z 恢复。')
+        self.status.config(text=f'第 {index+1} 行已清空；已下载文件保留，可用 {command_label()}Z 恢复。')
 
     def clear_cache(self):
         if self.active:
@@ -2440,13 +2573,18 @@ class App:
         self.root.destroy()
 
     def snapshot(self):
+        from copy import deepcopy
         rows=[]
         for index,(values,page,language,background,phone,title_layout,denoise,script,create_project) in enumerate(
                 zip(self.rows,self.page_vars,self.language_vars,self.background_vars,self.phone_vars,self.title_layout_vars,self.denoise_vars,self.script_vars,self.create_project_vars)):
             row_values=tuple(variable.get() for variable in (*values,page,language,background,phone,title_layout,denoise,script,create_project))
             manual_lines=(tuple(self.title_manual_lines[index])
                           if self.title_manual_lines[index] is not None else None)
-            rows.append((*row_values,self.title_font_paths[index],tuple(self.title_color_ranges[index]),manual_lines))
+            metadata=tuple((name,deepcopy(getattr(self,name)[index])) for name in (
+                'auto_page_values','auto_page_people','suggested_page_values','page_match_issues',
+                'phone_source_numbers','original_phone_values','auto_phone_values',
+                'title_background_ranges','title_effects') if hasattr(self,name))
+            rows.append((*row_values,self.title_font_paths[index],tuple(self.title_color_ranges[index]),manual_lines,metadata))
         return (self.bulk_text.get('1.0', 'end-1c'), tuple(rows), tuple(self.row_statuses))
 
     def record_edit(self):
@@ -2488,10 +2626,8 @@ class App:
         if not matrix:
             return None
         if field == 'script':
-            aliases = {'正确文案', '正确稿件', '正确文本', '文案内容', '稿件', '文案',
-                       'correctscript', 'correcttext', 'script'}
-            headers = [re.sub(r'[\s：:（）()_/-]+', '', str(cell.get('text', '')).casefold())
-                       for cell in matrix[0]]
+            aliases = SCRIPT_HEADERS
+            headers = [header_key(cell.get('text', '')) for cell in matrix[0]]
             column = next((index for index, header in enumerate(headers) if header in aliases), None)
             if column is not None:
                 return [str(row[column].get('text', '')).strip() if column < len(row) else ''
@@ -2500,35 +2636,52 @@ class App:
             return None
         return [str(row[0].get('text', '')).strip() for row in matrix]
 
+    @staticmethod
+    def bind_mac_paste(widget):
+        """Route the physical Mac shortcut through the existing rich paste handler."""
+        if sys.platform != 'darwin':
+            return
+        def paste(event):
+            event.widget.event_generate('<<Paste>>', when='now')
+            # Stop the class binding: it would otherwise paste the same data twice.
+            return 'break'
+        widget.bind('<Command-v>', paste)
+        widget.bind('<Command-V>', paste)
+
     def paste_script_values(self, event, index):
         """Paste one long script or distribute copied spreadsheet cells down the script column."""
         if self.active:
             self.status.config(text='下载期间不能批量填入任务。')
             return 'break'
         matrix=self._paste_matrix(event.widget)
-        fragment=read_clipboard_html()
+        if getattr(self, '_clipboard_read_failed', False): return 'break'
+        try: fragment=read_clipboard_html()
+        except (ValueError, UnicodeError) as exc:
+            self.status.config(text=str(exc)); return 'break'
         values=self._clipboard_column_values(matrix,'script')
+        if values is None and any(len(row) > 1 for row in matrix):
+            return self.map_clipboard_columns(index, matrix)
         rich_rows=len(matrix)>1 and bool(re.search(r'<tr\b',fragment,re.I))
-        script_headers={'正确文案','正确稿件','正确文本','文案内容','稿件','文案','correctscript','correcttext','script'}
-        has_script_header=bool(matrix and matrix[0] and any(
-            re.sub(r'[\s：:（）()_/-]+','',str(cell.get('text','')).casefold()) in script_headers
-            for cell in matrix[0]))
-        if values is not None and (rich_rows or has_script_header) and len(values)>1:
+        has_script_header=bool(matrix and matrix[0] and any(header_key(cell.get('text','')) in SCRIPT_HEADERS for cell in matrix[0]))
+        if values is not None and ((rich_rows and len(values)>1) or has_script_header):
             if self.apply_clipboard_rows(index,[{'script':value} for value in values]):
                 self.status.config(text=f'已将 {len(values)} 段正确文案纵向粘贴到对应任务行。')
             return 'break'
         try:
-            value = self.root.clipboard_get()
-        except tk.TclError:
+            value = read_clipboard_text(self.root)
+        except (tk.TclError, ValueError) as exc:
+            self.status.config(text=str(exc))
             return 'break'
-        value = str(value).replace('\r\n', '\n').replace('\r', '\n')
-        value = re.sub(r'[\t \u00a0]*\n[\t \u00a0]*', ' ', value)
-        value = re.sub(r'[\t \u00a0]+', ' ', value)
+        value = unicode_text(value)
         entry = event.widget
         try:
+            current = self.script_vars[index].get()
             if entry.selection_present():
-                entry.delete('sel.first', 'sel.last')
-            entry.insert(tk.INSERT, value)
+                left, right = entry.index('sel.first'), entry.index('sel.last')
+            else:
+                left = right = entry.index(tk.INSERT)
+            self.script_vars[index].set(current[:left] + value + current[right:])
+            entry.icursor(left + len(value))
         except tk.TclError:
             return 'break'
         return 'break'
@@ -2551,6 +2704,10 @@ class App:
             self.title_font_paths[index]=values[11]
             self.title_color_ranges[index]=list(values[12])
             self.title_manual_lines[index]=(list(values[13]) if len(values)>13 and values[13] is not None else None)
+            if len(values)>14:
+                from copy import deepcopy
+                for name,value in values[14]:
+                    getattr(self,name)[index]=deepcopy(value)
             self.title_last_values[index]=variables[1].get()
         for index,value in enumerate(progress):
             self._set_row_progress(index,value)
@@ -2592,25 +2749,26 @@ class App:
         for variable in self.background_vars:
             variable.set(False)
         for index in range(len(self.row_statuses)):
+            for name,value in (
+                ('auto_page_values',''),('auto_page_people',''),('suggested_page_values',''),
+                ('page_match_issues',''),('phone_source_numbers',None),
+                ('original_phone_values',''),('auto_phone_values',''),
+                ('title_background_ranges',[]),('title_effects','')):
+                getattr(self,name)[index]=value
             self._set_row_progress(index,'待下载')
         self.history_paused = False
         self.record_edit()
-        self.status.config(text='列表已清空，可用 Ctrl+Z 恢复；已下载文件保留。')
+        self.status.config(text=f'列表已清空，可用 {command_label()}Z 恢复；已下载文件保留。')
 
     def preview_folder(self, index):
         # Typing never changes the status area or the window geometry.
         return
 
     def open_ig_website(self):
-        import subprocess
-        candidates=[Path(os.environ.get('PROGRAMFILES','C:/Program Files'))/'Google/Chrome/Application/chrome.exe',
-                    Path(os.environ.get('PROGRAMFILES(X86)','C:/Program Files (x86)'))/'Google/Chrome/Application/chrome.exe',
-                    Path(os.environ.get('LOCALAPPDATA',''))/'Google/Chrome/Application/chrome.exe']
-        chrome=next((path for path in candidates if path.is_file()),None)
-        if not chrome:
-            messagebox.showerror('无法打开','未找到 Google Chrome, 请先安装谷歌浏览器.',parent=self.root);return
-        # Chrome forwards the URL to its already running default profile.
-        subprocess.Popen([str(chrome),'https://saveclip.app/en8'])
+        try:
+            subprocess.Popen(browser_open_command('https://saveclip.app/en8'))
+        except (OSError, RuntimeError) as exc:
+            messagebox.showerror('无法打开浏览器', str(exc), parent=self.root)
 
     def focus_ig_link(self):
         """Focus the first empty video URL field for pasting an Instagram link."""
@@ -2684,11 +2842,16 @@ class App:
         """Preserve actual hrefs when a user pastes Google Sheets link chips."""
         widget = event.widget
         try:
-            plain_text = widget.clipboard_get()
-        except tk.TclError:
-            plain_text = ''
-        fragment = read_clipboard_html()
-        matrix = clipboard_matrix(plain_text, fragment)
+            plain_text = read_clipboard_text(widget)
+        except (tk.TclError, ValueError) as exc:
+            self.status.config(text=str(exc))
+            return 'break'
+        try:
+            fragment = read_clipboard_html()
+            matrix = clipboard_matrix(plain_text, fragment)
+        except (ValueError, UnicodeError) as exc:
+            self.status.config(text=str(exc))
+            return 'break'
         field_rows = clipboard_field_rows(matrix)
         if field_rows:
             if self.apply_clipboard_rows(0, field_rows):
@@ -2724,11 +2887,19 @@ class App:
         return 'break'
 
     def _paste_matrix(self, widget):
+        self._clipboard_read_failed = False
         try:
-            plain_text = widget.clipboard_get()
-        except tk.TclError:
-            plain_text = ''
-        return clipboard_matrix(plain_text, read_clipboard_html())
+            plain_text = read_clipboard_text(widget)
+        except (tk.TclError, ValueError) as exc:
+            self._clipboard_read_failed = True
+            self.status.config(text=str(exc))
+            return []
+        try:
+            return clipboard_matrix(plain_text, read_clipboard_html())
+        except (ValueError, UnicodeError) as exc:
+            self._clipboard_read_failed = True
+            self.status.config(text=str(exc))
+            return []
 
     def clear_task_column(self,field):
         if self.active:
@@ -2771,7 +2942,7 @@ class App:
         self.record_edit()
         if field=='title' and self.title_preview_index is not None:
             self.hide_title_preview()
-        self.status.config(text=f'“{label}”整列已清空；其他列未更改，可用 Ctrl+Z 恢复。')
+        self.status.config(text=f'“{label}”整列已清空；其他列未更改，可用 {command_label()}Z 恢复。')
 
     def paste_column_values(self, event, start_index, field):
         """Fill a form column downward from a copied spreadsheet range."""
@@ -2780,14 +2951,14 @@ class App:
             return 'break'
         matrix = self._paste_matrix(event.widget)
         if not matrix:
-            return None
+            return 'break' if getattr(self, '_clipboard_read_failed', False) else None
         mapped = clipboard_field_rows(matrix)
         if mapped:
             if self.apply_clipboard_rows(start_index, mapped):
                 self.status.config(text=f'已按表头批量填入 {len(mapped)} 行人名、号码、视频名称、正确文案和视频链接。')
             return 'break'
         if any(len(row) != 1 for row in matrix):
-            return None
+            return self.map_clipboard_columns(start_index, matrix)
         values = []
         for row in matrix:
             cell = row[0]
@@ -2797,23 +2968,70 @@ class App:
         has_rich_link = field == 'link' and any(row[0]['links'] for row in matrix)
         if len(values) == 1 and not has_rich_link:
             if field == 'title':
-                cleaned = clean_video_title(values[0])
+                cleaned = clean_video_title(values[0],self._title_language_for_row(start_index))
                 if cleaned != values[0]:
                     if self.apply_clipboard_rows(start_index, [{'title': cleaned}]):
-                        self.status.config(text='已清理视频名称中的星号和 # 标签。')
+                        self.status.config(text='已按当前语种清理标题引号、格式符号和标点。')
                     return 'break'
             if field == 'link' and values[0] and not extract_urls(values[0]):
                 self.status.config(
-                    text='剪贴板只有文件名，没有链接地址。请在 Google 表格里对视频链接卡片选择“复制链接”，再粘贴。')
+                    text='未读取到完整的 http/https 链接；表格可能只提供了显示文字。请对链接卡片选择“复制链接”，或复制包含真实链接的单元格。')
                 return 'break'
-            return None
+            if self.apply_clipboard_rows(start_index, [{field: values[0]}]):
+                return 'break'
+            return 'break'
         assignments = [{field: value} for value in values]
         if self.apply_clipboard_rows(start_index, assignments):
             if field == 'link':
                 self.status.config(text=f'已将 {len(values)} 行视频链接填入；同格多个链接会留在同一行下载。')
             else:
-                labels = {'name': '演员/人名', 'phone': '号码', 'title': '视频名称'}
+                labels = {'name': '演员/人名', 'phone': '号码', 'title': '视频名称', 'script': '正确文案'}
                 self.status.config(text=f'已将 {len(values)} 行{labels[field]}填入对应列。')
+        return 'break'
+
+    def map_clipboard_columns(self, start_index, matrix):
+        """Unrecognised table columns require explicit mapping, never raw TSV insertion."""
+        dialog = tk.Toplevel(self.root)
+        dialog.title('选择表格列对应字段')
+        dialog.transient(self.root)
+        width = max(len(row) for row in matrix)
+        if width > 32:
+            dialog.destroy()
+            self.status.config(text='复制的表格列数过多，请只选择需要导入的列。')
+            return 'break'
+        body = ttk.Frame(dialog, padding=14); body.pack(fill='both', expand=True)
+        ttk.Label(body, text='未识别到表头，请指定每一列的用途。选择后直接填入任务表格。', wraplength=620).grid(row=0, column=0, columnspan=2, sticky='w', pady=(0, 12))
+        choices = {'忽略': '', '人名': 'name', '号码': 'phone', '视频名称': 'title', '正确文案': 'script', '视频链接': 'link'}
+        picks = []
+        for column in range(width):
+            sample = next((str(row[column].get('text') or ' | '.join(row[column].get('links', []))) for row in matrix if column < len(row)), '')
+            ttk.Label(body, text=f'第 {column + 1} 列：{sample[:60]}', wraplength=450).grid(row=column + 1, column=0, sticky='w', pady=4)
+            value = tk.StringVar(value='忽略'); picks.append(value)
+            ttk.Combobox(body, textvariable=value, state='readonly', values=list(choices), width=14).grid(row=column + 1, column=1, padx=10)
+        skip_header = tk.BooleanVar(value=False)
+        ttk.Checkbutton(body, text='跳过第一行（表头）', variable=skip_header).grid(row=width + 1, column=0, sticky='w', pady=8)
+        error = ttk.Label(body, text='', wraplength=600); error.grid(row=width + 2, column=0, columnspan=2, sticky='w')
+        result = []
+        def apply():
+            fields = [choices[v.get()] for v in picks]
+            chosen = [f for f in fields if f]
+            if not chosen or len(set(chosen)) != len(chosen):
+                error.configure(text='至少选择一个字段；不同列不能对应同一个字段。'); return
+            rows = matrix[1:] if skip_header.get() else matrix
+            for row in rows:
+                values = {}
+                for column, field in enumerate(fields):
+                    if not field or column >= len(row): continue
+                    cell = row[column]
+                    values[field] = ' | '.join(cell['links']) if field == 'link' and cell.get('links') else cell.get('text', '')
+                if values: result.append(values)
+            dialog.destroy()
+        controls = ttk.Frame(body); controls.grid(row=width + 3, column=0, columnspan=2, sticky='e', pady=10)
+        ttk.Button(controls, text='取消', command=dialog.destroy).pack(side='right')
+        ttk.Button(controls, text='填入表格', command=apply).pack(side='right', padx=8)
+        dialog.bind('<Escape>', lambda _e: dialog.destroy())
+        dialog.grab_set(); dialog.wait_window()
+        if result: self.apply_clipboard_rows(start_index, result)
         return 'break'
 
     def apply_clipboard_rows(self, start_index, assignments):
@@ -2824,24 +3042,50 @@ class App:
             remaining = len(self.rows) - start_index
             self.status.config(text=f'剪贴板有 {len(assignments)} 行数据，但当前位置只剩 {remaining} 行；请分批粘贴。')
             return False
+        try:
+            assignments = [{field: unicode_text(value) for field, value in row.items()} for row in assignments]
+        except ValueError as exc:
+            self.status.config(text=str(exc))
+            return False
+        if self.active:
+            self.status.config(text='任务已开始下载，未应用粘贴内容。')
+            return False
         tracked = hasattr(self, 'undo_stack')
         if tracked:
             self.record_edit()
             self.history_paused = True
-        for offset, values in enumerate(assignments):
-            index = start_index + offset
-            if 'name' in values:
-                self.rows[index][0].set(str(values['name']).strip())
-            if 'phone' in values:
-                self.phone_vars[index].set(str(values['phone']).strip())
-                if self.phone_vars[index].get().strip():
-                    self.format_phone_cell(index)
-            if 'title' in values:
-                self.rows[index][1].set(clean_video_title(values['title']))
-            if 'script' in values:
-                self.script_vars[index].set(str(values['script']))
-            if 'link' in values:
-                self.rows[index][2].set(str(values['link']).strip())
+        variables = ([v for row in self.rows for v in row] + list(self.phone_vars) + list(self.script_vars)
+                     + list(getattr(self,'page_vars',[])) + list(getattr(self,'language_vars',[])))
+        previous = [(v, v.get()) for v in variables]
+        from copy import deepcopy
+        auxiliary = {name: deepcopy(getattr(self, name)) for name in (
+            'phone_source_numbers', 'original_phone_values', 'auto_phone_values',
+            'auto_page_values', 'auto_page_people', 'suggested_page_values', 'page_match_issues',
+            'title_color_ranges', 'title_background_ranges', 'title_last_values', 'title_manual_lines') if hasattr(self, name)}
+        try:
+            for offset, values in enumerate(assignments):
+                index = start_index + offset
+                if 'name' in values:
+                    self.rows[index][0].set(str(values['name']).strip())
+                if 'phone' in values:
+                    self.phone_vars[index].set(str(values['phone']).strip())
+                    if self.phone_vars[index].get().strip():
+                        self.format_phone_cell(index)
+                if 'title' in values:
+                    self.rows[index][1].set(clean_video_title(values['title'],self._title_language_for_row(index)))
+                if 'script' in values:
+                    self.script_vars[index].set(str(values['script']))
+                if 'link' in values:
+                    self.rows[index][2].set(str(values['link']).strip())
+        except Exception as exc:
+            for variable, value in previous:
+                variable.set(value)
+            for name, value in auxiliary.items():
+                setattr(self, name, value)
+            self.status.config(text=f'未能应用粘贴内容，已恢复原任务：{exc}')
+            return False
+        finally:
+            if tracked: self.history_paused = False
         if tracked:
             self.history_paused = False
             self.record_edit()
@@ -2889,7 +3133,7 @@ class App:
                           '退出浏览器也不能解决。请改用 Firefox 登录同一个 Google 账号，再选择“更多设置 → 使用浏览器登录状态 → Firefox”；'
                           '或者导入该账号的 Netscape 格式 Cookie 文件。')
             elif 'could not copy chrome cookie database' in lowered:
-                advice = ('Chrome 正在锁定 Cookie 数据库。请退出所有 Chrome 窗口，并在任务管理器结束残留的 chrome.exe（'
+                advice = ('请在 Chrome 菜单中选择“退出 Google Chrome”（⌘Q），然后重试。若仍失败，可改用 Firefox，或导入你自己的 Netscape Cookie 文件。') if sys.platform == 'darwin' else ('Chrome 正在锁定 Cookie 数据库。请退出所有 Chrome 窗口，并在任务管理器结束残留的 chrome.exe（'
                           '也可在 Chrome 设置中关闭“关闭 Google Chrome 后继续运行后台应用”），再重新选择 Chrome。'
                           '若不想关闭 Chrome，请用 Firefox/Edge 登录目标 Google 账号后选择对应浏览器，或导入该账号的 Netscape Cookie 文件。')
             else:
@@ -2903,7 +3147,12 @@ class App:
         try:
             path = Path(self.base.get()).expanduser().resolve()
             path.mkdir(parents=True, exist_ok=True)
-            os.startfile(path)
+            if sys.platform == 'darwin':
+                subprocess.Popen(['/usr/bin/open', str(path)])
+            elif os.name == 'nt':
+                os.startfile(path)
+            else:
+                subprocess.Popen(['xdg-open', str(path)])
         except Exception as exc:
             messagebox.showerror('无法打开目录', str(exc))
 
@@ -2912,27 +3161,15 @@ class App:
         LocalEditor(self.root, self.settings_path.parent, self.base)
 
     def preview_page(self, index):
-        from page_cache import read_pages, page_footer, format_phone, format_phone_like, page_number_for_position
         try:
-            pages = read_pages(self.cache_path)
-            number = int(self.page_vars[index].get())
-            language_code=self.selected_template_language_code(index)
-            source_number=page_number_for_position(pages,number,language_code)
-            page = pages[source_number]
-            _, source_phone = page_footer(page)
-            phone=source_phone
-            if not page.get('template_language') and source_number==min(pages):
-                config_path=Path(self.settings_path).parent/'graphic-template-1.json'
-                try:phone=json.loads(config_path.read_text(encoding='utf-8')).get('phone','+1(240)726-0061')
-                except (OSError,ValueError,TypeError):phone='+1(240)726-0061'
-            supplied = self.phone_vars[index].get().strip()
-            effective = format_phone(supplied) if supplied else phone
-            phone = f'原号码: {phone}；使用号码: {effective}' + ('（本行替换）' if supplied else '（默认）')
-            person,title,link=self.rows[index]
-            language=self.language_vars[index].get() or DEFAULT_LANGUAGE
-            self.status.config(text=f'第{index+1}行: 模板语种 {language}, {phone}\n人名: {person.get()}\n标题: {title.get()}\n链接: {link.get()}')
-        except (OSError, ValueError, KeyError):
-            self.status.config(text='选择模板并填写号码，可预览本行引流模板效果')
+            design = self.title_preview_design(index)
+            number = design.get("phone")
+            detail = ("导出号码：" + number) if number else "未填写号码，不显示下方引流文案"
+            if number and design.get("footer") == number:
+                detail += "（未配置引流文案，仅显示号码）"
+            self.status.config(text=f"第{index+1}行：{detail}")
+        except (OSError, ValueError, KeyError) as exc:
+            self.status.config(text=str(exc))
 
     def match_person(self,index,force=False):
         if self.active:return
@@ -3051,7 +3288,7 @@ class App:
                 existing=''
         formatted=format_phone_like(existing,value) if existing else format_phone_like('+1',value)
         if formatted:
-            if value==existing:
+            if value==self.auto_phone_values[index]:
                 self.auto_phone_values[index]=formatted
                 self.original_phone_values[index]=formatted
             if formatted!=value:self.phone_vars[index].set(formatted)
@@ -3132,20 +3369,12 @@ class App:
                     target_language=language_code_for_name(language)
                     if not target_language:
                         raise ValueError(f'第 {index+1} 行：请填写语言名称。')
-                    source_number = page_number_for_position(cached_pages, position, target_language)
-                    _, old_phone = page_footer(cached_pages[source_number])
-                    template_theme=self.theme.get()
-                    if not cached_pages[source_number].get('template_language') and source_number==min(cached_pages):
-                        config_path=Path(self.settings_path).parent/'graphic-template-1.json'
-                        try:old_phone=json.loads(config_path.read_text(encoding='utf-8')).get('phone','+1(240)726-0061')
-                        except (OSError,ValueError,TypeError):old_phone='+1(240)726-0061'
-                    formatted = format_phone_like(old_phone, supplied) if supplied else ''
-                    if supplied and not formatted:
-                        raise ValueError('号码无法识别，请检查号码，必要时补上国家区号。')
-                    templates[index] = page_design(cached_pages, source_number, template_theme, self.layout.get(),
-                                                   read_style(self.cache_path), phone_override=formatted)
-                    templates[index]['phone_input']=supplied
-                    templates[index]['template_language']=target_language
+                    if not supplied and not values[index][1].strip():
+                        if not values[index][2].strip():raise ValueError('请填写标题、号码或视频链接。')
+                        continue
+                    from page_cache import row_design
+                    templates[index] = row_design(cached_pages, position, target_language, self.theme.get(),
+                                                   self.layout.get(), read_style(self.cache_path), supplied)
                     templates[index]['selected_template_language']=language
                     templates[index]=self._decorate_title_design(templates[index],index,values[index][1])
                 except ValueError as exc:
@@ -3212,7 +3441,8 @@ class App:
                 if not script_text.strip():
                     missing_project_script_rows.append(row_index)
                     continue
-                project_requests[row_index] = (uuid.uuid4().hex, project_name, script_text)
+                project_requests[row_index] = (uuid.uuid4().hex, project_name, script_text,
+                    (previous.get('project_language') if retry_keys else None) or self.selected_template_language_code(row_index))
             if missing_project_script_rows:
                 missing_rows = '、'.join(str(index + 1) for index in sorted(set(missing_project_script_rows)))
                 self.status.config(
@@ -3232,6 +3462,8 @@ class App:
             import gdown
             for _, _, _, path, _, _, _ in tasks:
                 path.mkdir(parents=True, exist_ok=True)
+            self.basic_cards=not cached_pages
+            self.generated_png_count=0
             if templates:
                 png_warnings=[]
                 generated_png_rows=set()
@@ -3249,6 +3481,7 @@ class App:
                     output = path / f'{media_stems[index]}.png'
                     error=try_publish_title_png(
                         design,title,output,self.resolution.get(),self.cache_path.parent)
+                    if not error:self.generated_png_count+=1
                     if error:
                         title_image_errors[index] = error
                         png_warnings.append(f'第{index+1}行图片保存失败：{error}')
@@ -3290,17 +3523,19 @@ class App:
                                    if previous_job and previous_job.get('state') == DENOISE_PRESERVED_STATE else [])
             project_request = project_requests.get(row_index)
             if project_request:
-                project_request_id, project_name, project_script = project_request
+                project_request_id, project_name, project_script, project_language = project_request
                 create_project = True
                 project_status = '排队中'
             elif previous_job and previous_job.get('create_project'):
                 project_request_id = previous_job.get('project_request_id', '')
                 project_name = previous_job.get('project_name', '')
                 project_script = previous_job.get('project_script', '')
+                project_language = previous_job.get('project_language', 'en')
                 create_project = True
                 project_status = previous_job.get('project_status', '排队中')
             else:
                 project_request_id = project_name = project_script = ''
+                project_language = ''
                 create_project = False
                 project_status = ''
             self.jobs[key] = {'row': row_index, 'name': name, 'url': url, 'path': path,
@@ -3313,6 +3548,7 @@ class App:
                               'project_request_id': project_request_id,
                               'project_name': project_name,
                               'project_script': project_script,
+                              'project_language': project_language,
                               'project_status': project_status}
             self.batch_keys.append(key)
             initial_progress = (f'0% · 链接 {link_index}/{link_count} 排队中'
@@ -3329,15 +3565,22 @@ class App:
                     future.result()
             self.events.put((None, 'batch_done', ''))
         threading.Thread(target=run_batch, daemon=True).start()
-        for row_index, (request_id, project_name, script_text) in project_requests.items():
+        for row_index, (request_id, project_name, script_text, language) in project_requests.items():
             self.project_request_rows[request_id] = (row_index, project_name)
-            self.root.after_idle(lambda rid=request_id, row=row_index, pname=project_name, script=script_text:
-                                 self._begin_project_creation(rid, row, pname, script))
+            self.root.after_idle(lambda rid=request_id, row=row_index, pname=project_name, script=script_text, lang=language:
+                                 self._begin_project_creation(rid, row, pname, script, lang))
 
-    def _begin_project_creation(self, request_id, row_index, project_name, script_text):
+    def _begin_project_creation(self, request_id, row_index, project_name, script_text, language="en"):
         self.status.config(text=f'下载进行中，正在后台创建并校对剪辑工程：{project_name}')
 
+        # Request metadata keeps compatibility with the packaged four-argument bridge.
+        languages = getattr(self.root, '_download_project_languages', None)
+        if languages is None:
+            languages = self.root._download_project_languages = {}
+        languages[request_id] = language
+
         def completed(success, detail='', project_id=''):
+            languages.pop(request_id, None)
             self.events.put((None, 'project_result', {
                 'request_id': request_id,
                 'row': row_index,
@@ -3769,7 +4012,7 @@ class App:
                 # Download one ready-to-play source stream. Do not download
                 # separate audio/video streams that require an FFmpeg merge;
                 # optional audio denoising happens after the download returns.
-                opts = {'outtmpl': str(path / '%(title).150B [%(id)s].%(ext)s'), 'format': 'best', 'noplaylist': True, 'windowsfilenames': True, 'overwrites': False, 'continuedl': True, 'retries': 3, 'socket_timeout': 30, 'max_filesize': 2 * 1024 * 1024 * 1024, 'progress_hooks': [hook], 'quiet': True, 'no_warnings': True}
+                opts = {'outtmpl': str(path / '%(title).150B [%(id)s].%(ext)s'), 'format': 'best', 'noplaylist': True, 'windowsfilenames': sys.platform != 'darwin', 'overwrites': False, 'continuedl': True, 'retries': 3, 'socket_timeout': 30, 'max_filesize': 2 * 1024 * 1024 * 1024, 'progress_hooks': [hook], 'quiet': True, 'no_warnings': True}
                 if cookie:
                     opts['cookiefile'] = cookie
                 with yt_dlp.YoutubeDL(opts) as downloader:
@@ -3870,8 +4113,10 @@ class App:
                             has_downloads=any(self.jobs[key].get('url') for key in self.batch_keys)
                             status_text=(f'全部视频已保存到：{destination}\n各行视频位于对应的“人名-视频名称”子文件夹中。'
                                          if has_downloads else f'引流标题图 PNG 已生成到各行的“人名-视频名称”子文件夹中：{destination}')
-                            if has_downloads:
-                                status_text += '\n每行对应的引流标题图 PNG 也保存在同一子文件夹中。'
+                            if has_downloads and self.generated_png_count:
+                                status_text += f'\n已保存 {self.generated_png_count} 张独立 PNG，未叠加到视频。'
+                                if not self.batch_warnings and getattr(self,"basic_cards",False):
+                                    status_text += ' 未配置模板，仅使用填写的标题和号码。' 
                             warnings=getattr(self,'batch_warnings',[])
                             if warnings:
                                 status_text+='\n图片保存失败（视频下载已继续）：\n'+'\n'.join(warnings)
@@ -3923,6 +4168,13 @@ class App:
             # the editor and cutout workers. An embedded child must not tear
             # down its host on its own.
             return
+        cutouts = [item for item in getattr(self, '_standalone_cutouts', []) if item.window.winfo_exists()]
+        if any(item.is_exporting for item in cutouts):
+            messagebox.showinfo('抠图任务正在运行', '请先完成或取消抠图任务，再退出软件。', parent=self.root)
+            return
+        for item in cutouts:
+            item.shutdown_background_work()
+            item.close()
         if self.active and not messagebox.askyesno('退出', '仍有下载任务，退出会中断下载。确定退出？'):
             return
         if self._denoise_save_after is not None:
@@ -3967,15 +4219,17 @@ if __name__ == '__main__':
         original_root_clipboard_get = root.clipboard_get
         original_paste_matrix = instance._paste_matrix
         original_read_clipboard_html = read_clipboard_html
+        original_read_clipboard_text = read_clipboard_text
         try:
             multiline_script = 'First sentence.\nSecond sentence.'
+            read_clipboard_text = lambda _widget: multiline_script
             script_entry.clipboard_get = lambda: multiline_script
             root.clipboard_get = lambda: multiline_script
             instance._paste_matrix = lambda _widget: clipboard_matrix(multiline_script, '')
             read_clipboard_html = lambda: ''
             script_entry.event_generate('<<Paste>>', when='now')
             root.update()
-            assert instance.script_vars[0].get() == 'First sentence. Second sentence.'
+            assert instance.script_vars[0].get() == multiline_script
 
             script_table = ('<table><tr><td>正确文案</td></tr>'
                             '<tr><td>First project script</td></tr>'
@@ -3991,6 +4245,7 @@ if __name__ == '__main__':
             root.clipboard_get = original_root_clipboard_get
             instance._paste_matrix = original_paste_matrix
             read_clipboard_html = original_read_clipboard_html
+            read_clipboard_text = original_read_clipboard_text
         geometry=(root.winfo_reqwidth(),root.winfo_reqheight())
         instance.rows[0][0].set('Test person');instance.rows[0][1].set('Long title '*40)
         instance.preview_folder(0);root.update()

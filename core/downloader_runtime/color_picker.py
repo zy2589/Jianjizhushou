@@ -1,4 +1,5 @@
 """Local screen eyedropper. Images remain in memory and are never uploaded."""
+import sys
 import ctypes
 from ctypes import wintypes
 import json
@@ -69,12 +70,17 @@ def askcolor(color=None, parent=None, **kwargs):
         choices=saved or ['#ffffff','#cfd2d6','#80858b','#303236','#101112',
                            '#b8d7d2','#68a9a2','#d8b66b','#d87575','#917dcc']
         for chosen in choices:
-            chip=tk.Button(palette_row,text=' ',width=3,background=chosen,activebackground=chosen,
-                           command=lambda c=chosen:update(c))
-            chip.configure(relief='flat',bd=0,highlightthickness=1,
-                           highlightbackground=colors['border'],highlightcolor=colors['select'],cursor='hand2')
+            chip=tk.Canvas(palette_row,width=26,height=22,background=chosen,
+                           relief='flat',bd=0,highlightthickness=1,
+                           highlightbackground=colors['border'],cursor='hand2',takefocus=True)
+            chip.bind('<Button-1>',lambda e,c=chosen:update(c))
+            chip.bind('<Return>',lambda e,c=chosen:update(c))
             chip.pack(side='left',padx=2)
             chip.bind('<Button-3>',lambda e,c=chosen:remove_color(c))
+            if sys.platform == 'darwin':
+                chip.bind('<Button-2>',lambda e,c=chosen:remove_color(c))
+                chip.bind('<Control-Button-1>',lambda e,c=chosen:remove_color(c))
+
     def remember(chosen):
         if not chosen:return
         _remember_color(chosen);refresh_palette()
@@ -130,7 +136,51 @@ def pixel_color(image,x,y):
     return f'#{red:02x}{green:02x}{blue:02x}'
 
 
+_mac_samplers = {}
+
+
+def _pick_macos_screen_color(parent, on_pick, on_cancel=None):
+    # NSColorSampler handles Retina scaling and multiple displays natively.
+    from AppKit import NSColorSampler, NSColorSpace
+    sampler = NSColorSampler.alloc().init()
+    token = id(sampler)
+    _mac_samplers[token] = sampler
+    result = {"done": False, "color": None}
+
+    def selected(color):
+        if color is not None:
+            rgb = color.colorUsingColorSpace_(NSColorSpace.deviceRGBColorSpace())
+            if rgb is not None:
+                parts = [rgb.redComponent(), rgb.greenComponent(), rgb.blueComponent()]
+                result["color"] = "#" + "".join(f"{max(0,min(255,round(value*255))):02x}" for value in parts)
+        result["done"] = True
+
+    def deliver():
+        if not result["done"]:
+            try:
+                parent.after(30, deliver)
+            except tk.TclError:
+                _mac_samplers.pop(token, None)
+            return
+        _mac_samplers.pop(token, None)
+        if result["color"]:
+            _remember_color(result["color"])
+            on_pick(result["color"])
+        elif on_cancel:
+            on_cancel()
+
+    parent.after(30, deliver)
+    sampler.showSamplerWithSelectionHandler_(selected)
+
+
 def pick_screen_color(parent,on_pick,on_cancel=None):
+    if sys.platform == "darwin":
+        try:
+            _pick_macos_screen_color(parent, on_pick, on_cancel)
+        except Exception as exc:
+            if on_cancel:on_cancel()
+            messagebox.showerror("无法取色", str(exc), parent=parent)
+        return
     try:
         screenshot=ImageGrab.grab(all_screens=True).convert('RGB')
         user32=ctypes.windll.user32

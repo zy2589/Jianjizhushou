@@ -1,3 +1,5 @@
+import {singleSourceTrackPlan} from './single-source-track.mjs';
+import {mediaTaskScheduler} from '../media-task-scheduler.mjs';
 import { renderSlotLimit, freeGpuMemoryMiB } from './render-budget.mjs';
 import { exportSpeed, applyExportSpeed } from './export-speed.mjs';
 import { appendBeautyGraph } from './beauty.mjs';
@@ -45,7 +47,7 @@ import {
   decodeAccelArgs,
 } from "./core.mjs";
 import { buildProfessionalDenoiseChain, audioMasterFilter } from "./denoise.mjs";
-import { writeAssSubtitleFile, animatedPosition } from "./ass.mjs";
+import { writeAssSubtitleFile, animatedPosition, resolveFontFile, animatedAlpha, spacedText, casedText } from "./ass.mjs";
 import { buildAudioExportGraph, appendMainClipAudioFilters, appendExternalAudio, buildMainAudioClipsGraph, keptSegments } from "./audio-fx.mjs";
 import { normalizeAudioFxRack } from "../audio-fx.mjs";
 import { isDarwin, isWindows } from "../platform.mjs";
@@ -295,6 +297,7 @@ export function colorAdjustmentsAreDefault(color = {}) {
 }
 
 export function buildExportGraph(config, info) {
+  config = singleSourceTrackPlan(config, clip => !clipHasCustomVisual(clip));
   const width = Math.max(320, Math.round(config.width || 1080));
   const height = Math.max(320, Math.round(config.height || 1920));
   const fps = Math.max(1, Math.min(240, Number(config.fps || 30)));
@@ -1145,7 +1148,7 @@ export function buildExportGraph(config, info) {
   const effectiveAudioConfig = hasDenoisedMainAudio
     ? { ...config, denoise: { ...(config.denoise || {}), strength: 0 } }
     : config;
-  const master = audioLabel
+  const master = audioLabel && !config.singleSourceAudioPlanned
     ? audioMasterFilter(
         { ...effectiveAudioConfig, audio: { ...(config.audio || {}), speed: 1, offset: 0 } },
         info,
@@ -1338,7 +1341,7 @@ export function startExport(config) {
       ? `视频源文件不存在或已移动：${inputPath}。请重新关联素材后再导出。`
       : "没有可读取的视频源。请先导入主视频，或把视频素材放到视频轨道后再导出。");
   }
-  config = { ...config, inputPath };
+  config = singleSourceTrackPlan({ ...config, inputPath }, clip => !clipHasCustomVisual(clip));
   if (!config?.outputPath) throw new Error("请选择导出保存位置。");
   const info = probeMedia(config.inputPath);
   const destination = prepareExportDestination(config.outputPath, config.inputPath);
@@ -1372,10 +1375,21 @@ export function startExport(config) {
     if(queued[0]!==job || active.length>=limit) {setTimeout(launchWhenReady,250);return;}
     job.state='preparing';job.startedAt=Date.now();job.pixels=Number(config.width || 1920)*Number(config.height || 1080);
     try {beginExportJob(config,info,job);}
-    catch(error){job.state='failed';job.error=error?.message || String(error);job.message=job.error;}
+    catch(error){job.state='failed';job.endedAt=Date.now();job.error=error?.message || String(error);job.message=job.error;}
   };
   setImmediate(launchWhenReady);
   return { jobId: id, mode: job.mode || "preparing" };
+}
+
+// The desktop entry point does not implement --render-caption-manifest.
+// Keep the main media engine for ordinary jobs and use libass for text.
+function renderBinary(config) {
+  const main = mediaBinary("ffmpeg");
+  if (isDarwin && (config.titles?.length || config.captions?.length)) {
+    const text = path.join(path.dirname(main), "ffmpeg-text");
+    if (fs.existsSync(text)) return text;
+  }
+  return main;
 }
 
 function beginExportJob(config, info, job) {
@@ -1393,13 +1407,14 @@ function beginExportJob(config, info, job) {
       "-t", String(Math.max(0.04, Number(config.outputDuration || info.duration))),
       "-stats_period", "0.2", "-progress", "pipe:1", "-nostats", config.outputPath,
     ];
-    const child = spawn(mediaBinary("ffmpeg"), args, {
+    const child = spawn(renderBinary(config), args, {
       stdio: ["ignore", "pipe", "pipe"],
     });
     if (child.pid) {
       try { os.setPriority(child.pid, 5); } catch {}
     }
     job.child = child;
+    mediaTaskScheduler.trackExternal(child);
     job.state = "exporting";
     job.progress = Math.max(job.progress, 0.02);
     job.encoder = "copy";
@@ -1414,8 +1429,7 @@ function beginExportJob(config, info, job) {
       (config.images || []).some((image) => image?._clipAssistantCaptionRaster));
     if (alreadyRastered) config.captionRasterized = true;
     else {
-      const rasterized = process.platform === "darwin" && prepareSharedCaptionRaster(config);
-      if (!rasterized) config.captionAssPath = createAssSubtitleFile(config);
+      config.captionAssPath = writeAssSubtitleFile(config);
     }
     if (captionRasterItems(config).length >= 2) {
       job.message = "正在合并字幕叠层…";
@@ -1459,13 +1473,14 @@ function beginExportJob(config, info, job) {
       "-nostats",
       config.outputPath,
     ];
-    const child = spawn(mediaBinary("ffmpeg"), args, {
+    const child = spawn(renderBinary(config), args, {
       stdio: ["ignore", "pipe", "pipe"],
     });
     if (child.pid) {
       try { os.setPriority(child.pid, 5); } catch {}
     }
     job.child = child;
+    mediaTaskScheduler.trackExternal(child);
     job.state = "exporting";
     job.progress = Math.max(job.progress, 0.02);
     monitorExport(child, job, config, info);
@@ -1575,19 +1590,20 @@ function beginExportJob(config, info, job) {
     );
     if (decodeKindNow === "cuda-batch") { for (const flag of ["-colorspace", "-color_primaries", "-color_trc"]) { const index=args.indexOf(flag); if(index>=0)args.splice(index,2); } }
     const packed = compactFfmpegFilterArgs(args, {
-      binary: mediaBinary("ffmpeg"),
+      binary: renderBinary(config),
       directory: config.captionRasterDirectory || path.join(supportRoot(), "temp"),
       rasterCount: captionRasterItems(config).length,
       force: !!config.forceFilterComplexScript,
     });
     if (packed.scriptPath) config.filterComplexScriptPath = packed.scriptPath;
-    const child = spawn(mediaBinary("ffmpeg"), packed.args, {
+    const child = spawn(renderBinary(config), packed.args, {
       stdio: ["ignore", "pipe", "pipe"],
     });
     if (child.pid) {
       try { os.setPriority(child.pid, 5); } catch {}
     }
     job.child = child;
+    mediaTaskScheduler.trackExternal(child);
     job.state = "exporting";
     job.progress = Math.max(job.progress, 0.02);
     job.encoder = encoder;
@@ -1663,13 +1679,17 @@ export function formatExportClock(seconds) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
+export function exportElapsedSeconds(job = {}, now = Date.now()) {
+  return Math.max(0, (Number(job.endedAt || now) - Number(job.startedAt || now)) / 1000);
+}
+
 export function refreshExportJob(job) {
   if (!job || ["completed", "failed", "cancelled"].includes(job.state)) {
     if (job) job.message = exportStageMessage(job);
     return job;
   }
   if (!job.startedAt) job.startedAt = Date.now();
-  const elapsed = (Date.now() - job.startedAt) / 1000;
+  const elapsed = exportElapsedSeconds(job);
   if (!job.frameProgress) {
     const soft = Math.min(0.16, 0.02 + elapsed / 36);
     job.progress = Math.max(Number(job.progress || 0.02), soft);
@@ -1679,7 +1699,7 @@ export function refreshExportJob(job) {
 }
 
 function exportStageMessage(job) {
-  const elapsed = Math.max(0, (Date.now() - (job.startedAt || Date.now())) / 1000);
+  const elapsed = exportElapsedSeconds(job);
   const percent = Math.round((job.progress || 0) * 100);
   const label = job.encoderLabel || encoderDisplayName(job.encoder || "");
   const used = formatExportClock(elapsed);
@@ -1794,6 +1814,7 @@ function monitorExport(child, job, config, info, retry = null) {
       setTimeout(() => requestRetry("stall"), 1200);
     } else {
       job.state = "failed";
+      job.endedAt = Date.now();
       job.error = encoderStallMessage(job);
       job.message = job.error;
       forceKillProcess(child);
@@ -1830,6 +1851,7 @@ function monitorExport(child, job, config, info, retry = null) {
       return;
     }
     job.state = "failed";
+      job.endedAt = Date.now();
     job.error = isSpawnTooLongError(error)
       ? "导出命令太长，显卡通道无法启动。请再导一次，或改勾 CPU。"
       : error.message;
@@ -1852,11 +1874,13 @@ function monitorExport(child, job, config, info, retry = null) {
       try { commitExportDestination(config.exportDestination); }
       catch (error) {
         job.state = "failed";
+      job.endedAt = Date.now();
         job.error = error.message;
         job.message = job.error;
         return;
       }
       job.state = "completed";
+      job.endedAt = Date.now();
       job.progress = 1;
       job.stage = "done";
       job.message = exportStageMessage(job);
@@ -1867,6 +1891,7 @@ function monitorExport(child, job, config, info, retry = null) {
       return;
     } else {
       job.state = "failed";
+      job.endedAt = Date.now();
       job.error = cleanFfmpegErrorMessage(stderr);
       job.message = job.error;
     }
@@ -1894,7 +1919,7 @@ export function exportStatus(jobId) {
     mode: job.mode || "",
     stage: job.stage || "",
     speed: job.speed || 0,
-    elapsed: job.startedAt ? (Date.now() - job.startedAt) / 1000 : 0,
+    elapsed: job.startedAt ? exportElapsedSeconds(job) : 0,
     encoderLabel: job.encoderLabel || encoderDisplayName(job.encoder || ""),
     message: job.message || "",
   };
@@ -1905,6 +1930,7 @@ export function cancelExport(jobId) {
   if (!job || ["completed", "failed", "cancelled"].includes(job.state))
     return false;
   job.state = "cancelled";
+      job.endedAt = Date.now();
   forceKillProcess(job.child);
   return true;
 }
@@ -1926,16 +1952,16 @@ export async function renderGradePreview(input = {}) {
 export async function renderTimelineStill(input, destination) {
   const config = { ...input, mainAudioPath: "", includeAudio: false, audioAssets: [], captionRastersViaMovie: false };
   const info = await probeMediaAsync(config.inputPath);
-  if (!config.captionRasterized && (config.captions || []).length) config.captionAssPath = createAssSubtitleFile(config);
+  if (!config.captionRasterized && (config.captions || []).length) config.captionAssPath = writeAssSubtitleFile(config);
   const prepared = collectExportExtraInputs(config);
   config.captionRastersViaMovie = prepared.captionRastersViaMovie;
   const built = buildExportGraph(config, info);
   const frame = Math.max(0, Math.min(built.frameCount - 1, Math.floor(Number(input.time || 0) * built.fps + 1e-6)));
   const graph = built.graph + (built.audioLabel ? ';' + built.audioLabel + 'anullsink' : '') + ';' + built.videoLabel + 'select=eq(n\\,' + frame + ')[still]';
   const args = ['-y','-hide_banner','-loglevel','error','-filter_complex_threads','2','-i',config.inputPath,...prepared.extraInputs,'-filter_complex',graph,'-map','[still]','-frames:v','1','-threads','1',destination];
-  const packed = compactFfmpegFilterArgs(args, {binary:mediaBinary('ffmpeg'), directory:path.join(supportRoot(),'temp')});
+  const packed = compactFfmpegFilterArgs(args, {binary:renderBinary(config), directory:path.join(supportRoot(),'temp')});
   try {
-    await run(mediaBinary('ffmpeg'), packed.args);
+    await run(renderBinary(config), packed.args);
     if (!fs.existsSync(destination) || !fs.statSync(destination).size) throw Error('当前位置未生成静帧');
     return destination;
   } finally {

@@ -23,10 +23,13 @@ class DownloaderTemplateFallbackTests(unittest.TestCase):
         self.bundle = self.root / 'bundle'
         self.documents.mkdir(parents=True)
         self.bundle.mkdir()
-        self.env = patch.dict(os.environ, {'LOCALAPPDATA': str(self.local_app_data)})
+        self.env = patch.dict(os.environ, {'LOCALAPPDATA': str(self.local_app_data), 'VIDEO_DOWNLOADER_DATA_DIR': str(self.local_app_data / 'Downloader')})
         self.env.start()
+        self.home = patch.object(Path, "home", return_value=self.root)
+        self.home.start()
 
     def tearDown(self):
+        self.home.stop()
         self.env.stop()
         self.temp.cleanup()
 

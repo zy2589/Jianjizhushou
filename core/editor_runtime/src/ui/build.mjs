@@ -28,6 +28,12 @@ function validateUiArtifacts({ combinedBody, combinedJs, fullHtml }) {
   // Parse the exact JavaScript that will be inlined into ui.html, including
   // kernels and the individual UI modules, before writing a package artifact.
   new vm.Script(combinedJs, { filename: 'generated-ui-inline.js' });
+  // Validate the assembled page too: an HTML fragment placed after the opening
+  // script tag otherwise passes the combinedJs check but breaks the entire UI.
+  for (const match of fullHtml.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+    if (!/\bsrc\s*=/i.test(match[1]) && match[2].trim())
+      new vm.Script(match[2], { filename: 'assembled-ui-inline.js' });
+  }
   requireBuildCheck(
     !/\bon(?:error|load|click|pointerdown|change|input|contextmenu|dragstart|drop|keydown|ended|timeupdate)\s*=\s*["']/i.test(`${combinedBody}\n${combinedJs}`),
     '页面使用 nonce CSP；禁止在静态 HTML/模板中添加内联事件处理器。',
@@ -43,6 +49,7 @@ function validateUiArtifacts({ combinedBody, combinedJs, fullHtml }) {
   const exportUiScript = fs.readFileSync(path.join(uiDir, 'scripts/17-project-export-resolve.js'), 'utf8');
   const projectStoreScript = fs.readFileSync(path.join(uiDir, '../project-store.mjs'), 'utf8');
   const projectTrashCleaner = fs.readFileSync(path.join(uiDir, '../project-trash-cleaner.mjs'), 'utf8');
+  const projectCacheCleanup = fs.readFileSync(path.join(uiDir, '../project-cache-cleanup.mjs'), 'utf8');
   const timelineMarkup = fs.readFileSync(path.join(uiDir, 'html/07-timeline.html'), 'utf8');
   const previewLayoutStyle = fs.readFileSync(path.join(uiDir, 'styles/03-sidebar-panels.css'), 'utf8');
   const spliceScript = fs.readFileSync(path.join(uiDir, 'scripts/38-video-splice.js'), 'utf8');
@@ -260,7 +267,8 @@ function validateUiArtifacts({ combinedBody, combinedJs, fullHtml }) {
       stageScript.includes('t < Number(item.end || 0)') &&
       stageScript.includes('if (!timelineVideoLayers.length && layerSeekHold) layerSeekHold.hidden = true') &&
       stageScript.includes('timelineVideoLayers.some((item) => !item.missing') &&
-      stageScript.includes('const onTimeline = state.currentTime >= item.start && state.currentTime < item.end') &&
+      stageScript.includes('const onTimeline = previewSampleTime() >= item.start && previewSampleTime() < item.end') &&
+      stageScript.includes('const t = previewSampleTime(time)') &&
       spliceScript.includes('pipEditTarget === "frame"') &&
       spliceScript.includes('window.setSpliceEditTarget = setPipEditTarget'),
     '预览与画中画命中测试必须共用当前时间场景；空档不能残留上一帧，框和内容必须各自使用明确的编辑目标。',
@@ -412,8 +420,10 @@ function validateUiArtifacts({ combinedBody, combinedJs, fullHtml }) {
     projectStoreScript.includes('await fs.promises.rename(source, trashDirectory)') &&
       projectStoreScript.includes('new Worker(new URL("./project-trash-cleaner.mjs"') &&
       !projectStoreScript.includes('const checkTree = async directory') &&
-      projectTrashCleaner.includes('otherProjectReferences()') &&
-      projectTrashCleaner.includes('cacheFileIsSafe(cachePath, cacheRoot)') &&
+      projectTrashCleaner.includes('await cleanDeletedProjectCaches(') &&
+      projectCacheCleanup.includes('references(project,watched)') &&
+      projectCacheCleanup.includes('isGeneratedCachePath') &&
+      projectCacheCleanup.includes('safeTree') &&
       projectTrashCleaner.includes('await fs.promises.rm'),
     '删除工程必须先快速移出列表，再在后台安全清理工程文件和未共享缓存。',
   );

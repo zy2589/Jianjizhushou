@@ -1,3 +1,4 @@
+import {recordGeneratedCache} from '../generated-cache-index.mjs';
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -6,7 +7,7 @@ import { spawn, spawnSync, execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { normalizeAudioFxRack, buildAudioFxFilterChain } from "../audio-fx.mjs";
-import { mediaBinary, supportRoot, forceKillProcess, run, escapeFilterPath, hasAudioFilter, probeMedia } from "./core.mjs";
+import { mediaBinary, supportRoot, forceKillProcess, run, escapeFilterPath, hasAudioFilter, probeMedia, probeMediaAsync } from "./core.mjs";
 
 const execFileAsync = promisify(execFile);
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
@@ -732,6 +733,27 @@ export async function renderDemucsTrack(inputPath, strength = 0.85, outputPath, 
 }
 
 export async function renderDeepFilterTrack(inputPath, strength = 0.8, outputPath, options = {}) {
+  const info=await probeMediaAsync(inputPath);
+  if(options.duration!=null || info.duration<=45)return renderDeepFilterSegment(inputPath,strength,outputPath,options);
+  const directory=fs.mkdtempSync(path.join(supportRoot(),'denoise-segments-'));
+  try{
+    const segments=[];
+    for(let start=0;start<info.duration;start+=30){
+      const from=Math.max(0,start-.5),length=Math.min(30,info.duration-start),contextEnd=Math.min(info.duration,start+length+.5);
+      const raw=path.join(directory,segments.length+'-context.wav'),trimmed=path.join(directory,segments.length+'.wav');
+      await renderDeepFilterSegment(inputPath,strength,raw,{time:from,duration:contextEnd-from});
+      await run(mediaBinary('ffmpeg'),['-y','-nostdin','-v','error','-i',raw,'-af',`atrim=start=${start-from}:duration=${length},asetpts=PTS-STARTPTS`,'-c:a','pcm_s16le',trimmed]);
+      fs.rmSync(raw,{force:true});segments.push(trimmed);
+    }
+    const concat=path.join(directory,'segments.txt');fs.writeFileSync(concat,segments.map(file=>`file '${path.basename(file)}'`).join('\n'));
+    const temporary=path.join(directory,'complete.m4a');
+    await run(mediaBinary('ffmpeg'),['-y','-nostdin','-v','error','-f','concat','-safe','1','-i',concat,'-af',`atrim=duration=${info.duration}`,'-c:a','aac','-b:a','224k',temporary]);
+    const actual=await probeMediaAsync(temporary);
+    if(Math.abs(actual.duration-info.duration)>.05)throw new Error('分段降噪时长不一致，原音轨已保留。');
+    fs.copyFileSync(temporary,outputPath);return outputPath;
+  }finally{fs.rmSync(directory,{recursive:true,force:true});}
+}
+async function renderDeepFilterSegment(inputPath, strength = 0.8, outputPath, options = {}) {
   const bin = findDeepFilterBinary();
   if (!bin) throw new Error("未找到 DeepFilterNet 引擎二进制文件");
   const tempDir = path.join(supportRoot(), "temp", `deepfilter-${crypto.randomUUID()}`);
@@ -744,20 +766,21 @@ export async function renderDeepFilterTrack(inputPath, strength = 0.8, outputPat
   const parsedStrength = Number(strength);
   const amount = Math.max(0, Math.min(1, Number.isFinite(parsedStrength) ? parsedStrength : 0.8));
   const attenDb = Math.round(10 + amount * 90);
-  const expectedDuration = Math.max(0.04, Number(options.duration || probeMedia(inputPath).duration || 0));
+  const available = Math.max(0, Number((await probeMediaAsync(inputPath)).duration || 0) - Math.max(0, Number(options.time || 0)));
+  const expectedDuration = Math.max(0.04, Math.min(available || Infinity, Number(options.duration || available)));
   // Match 降噪助手's startup context, then protect the opening before using
   // only the denoised signal for the rest of the clip.
   const startupProtection = Math.min(0.24, expectedDuration);
   const startupFrames = Math.round(startupProtection * 48000);
-  const openingPassthrough = Math.min(0.8, expectedDuration);
-  const openingBlend = Math.min(0.12, Math.max(0, expectedDuration - openingPassthrough));
+  const openingPassthrough = Math.min(0.015, expectedDuration * 0.05);
+  const openingBlend = Math.min(0.045, expectedDuration * 0.15);
 
   const ffmpegArgs = ["-y", "-hide_banner", "-loglevel", "error"];
   if (options.time != null && options.duration != null) {
     ffmpegArgs.push("-ss", String(Math.max(0, Number(options.time))), "-t", String(Math.max(0.1, Number(options.duration))));
   }
   const startupFilter = startupFrames > 0
-    ? `[0:a]atrim=start_sample=0:end_sample=${startupFrames},asetpts=PTS-STARTPTS[context];[0:a]asetpts=PTS-STARTPTS[source];[context][source]concat=n=2:v=0:a=1[out]`
+    ? `[0:a]aresample=48000,atrim=start_sample=0:end_sample=${startupFrames},asetpts=PTS-STARTPTS[context];[0:a]aresample=48000,asetpts=PTS-STARTPTS[source];[context][source]concat=n=2:v=0:a=1[out]`
     : "[0:a]asetpts=PTS-STARTPTS[out]";
   ffmpegArgs.push("-i", inputPath, "-filter_complex", startupFilter, "-map", "[out]", "-vn", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", rawWav);
 
@@ -770,7 +793,7 @@ export async function renderDeepFilterTrack(inputPath, strength = 0.8, outputPat
     // DeepFilterNet writes the enhanced file with the input basename.  Keep
     // input/output directories separate; using the same directory makes the
     // native CLI refuse to overwrite the source and silently leaves no result.
-    const deepFilterArgs = ["--output-dir", enhancedDir, "--atten-lim-db", String(attenDb)];
+    const deepFilterArgs = ["--compensate-delay", "--output-dir", enhancedDir, "--atten-lim-db", String(attenDb)];
     if (amount >= 0.65) deepFilterArgs.push("--pf");
     deepFilterArgs.push(rawWav);
     await run(bin, deepFilterArgs);
@@ -808,7 +831,7 @@ export async function renderDeepFilterTrack(inputPath, strength = 0.8, outputPat
       "-map",
       "[out]",
       "-c:a",
-      "aac",
+      path.extname(outputPath) === ".wav" ? "pcm_s16le" : "aac",
       "-b:a",
       "224k",
       "-ar",
@@ -844,7 +867,26 @@ async function resolveAutomaticHum(inputPath, input, time = 0) {
   }
 }
 
-export async function renderDenoisePreview(
+const denoisePreviewPending=new Map();
+export async function renderDenoisePreview(inputPath,time,mode,strength,settings={}) {
+  const stat=fs.statSync(inputPath),start=Math.max(0,Number(time||0)-2);
+  const key=crypto.createHash('sha256').update(JSON.stringify([path.resolve(inputPath),stat.size,stat.mtimeMs,start,mode,strength,normalizeDenoiseConfig(settings),'preview-v2'])).digest('hex');
+  const directory=path.join(supportRoot(),'previews','denoise');fs.mkdirSync(directory,{recursive:true});
+  const target=path.join(directory,key+'.m4a');
+  recordGeneratedCache(supportRoot(),target,[inputPath]);
+  if(fs.existsSync(target)&&fs.statSync(target).size>256)return target;
+  if(denoisePreviewPending.has(key))return denoisePreviewPending.get(key);
+  const promise=(async()=>{
+    if(mode==='original'){
+      const temporary=target+'.tmp.m4a';
+      try{await run(mediaBinary('ffmpeg'),['-y','-nostdin','-v','error','-ss',String(start),'-i',inputPath,'-t','8','-vn','-c:a','aac','-b:a','224k',temporary]);fs.renameSync(temporary,target);return target;}finally{fs.rmSync(temporary,{force:true});}
+    }
+    const generated=await renderDenoisePreviewUncached(inputPath,time,mode,strength,settings);
+    fs.renameSync(generated,target);return target;
+  })();
+  denoisePreviewPending.set(key,promise);try{return await promise;}finally{denoisePreviewPending.delete(key);}
+}
+async function renderDenoisePreviewUncached(
   inputPath,
   time,
   mode,
@@ -955,7 +997,28 @@ export async function renderLutPreviewFrame(inputPath, time, lutPath) {
   return outputPath;
 }
 
-export async function renderDenoisedTrack(
+const denoisedTrackPending=new Map();
+export async function renderDenoisedTrack(inputPath,mode,strength,destination='',settings={}) {
+  if(destination && path.resolve(destination)===path.resolve(inputPath))throw new Error('降噪结果必须与原素材分开保存。');
+  const stat=fs.statSync(inputPath);
+  const key=crypto.createHash('sha256').update(JSON.stringify([path.resolve(inputPath),stat.size,stat.mtimeMs,mode,strength,normalizeDenoiseConfig(settings),'full-segmented-v1'])).digest('hex');
+  const directory=path.join(supportRoot(),'previews','denoise');fs.mkdirSync(directory,{recursive:true});
+  const cached=path.join(directory,key+'.m4a');
+  recordGeneratedCache(supportRoot(),cached,[inputPath]);
+  if(!(fs.existsSync(cached)&&fs.statSync(cached).size>256)){
+    if(!denoisedTrackPending.has(key)){
+      const promise=(async()=>{
+        const temporary=cached+'.'+crypto.randomUUID()+'.tmp.m4a';
+        try{await renderDenoisedTrackUncached(inputPath,mode,strength,temporary,settings);fs.renameSync(temporary,cached);}finally{fs.rmSync(temporary,{force:true});}
+      })();denoisedTrackPending.set(key,promise);
+      promise.finally(()=>denoisedTrackPending.delete(key)).catch(()=>{});
+    }
+    await denoisedTrackPending.get(key);
+  }
+  if(destination){fs.mkdirSync(path.dirname(destination),{recursive:true});fs.copyFileSync(cached,destination);return destination;}
+  return cached;
+}
+async function renderDenoisedTrackUncached(
   inputPath,
   mode,
   strength,

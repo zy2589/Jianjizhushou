@@ -440,18 +440,35 @@ def _render_smart_corrections(strokes, reference_bbox, person_probability, frame
     return additions, np.clip(1.0 - subtractions, 0.0, 1.0)
 
 
+def _matting_binary(name, app=None):
+    from .media_runtime import media_binary
+    root = Path(app.resource_dir) if app and hasattr(app, 'resource_dir') else Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent)) / 'resources'
+    return str(media_binary(root, name))
+
+
+def _ort_provider_order(platform):
+    if platform == 'darwin':
+        return ('CoreMLExecutionProvider', 'CPUExecutionProvider')
+    if platform == 'win32':
+        return ('CUDAExecutionProvider', 'DmlExecutionProvider', 'CPUExecutionProvider')
+    return ('CUDAExecutionProvider', 'CPUExecutionProvider')
+
+
 def _create_ort_session(ort, model_path, session_options):
     """Prefer CUDA, DirectML, Core ML, then CPU; report the backend used."""
     # Load the CUDA wheel's bundled DLL dependencies before constructing any
     # session, including person selection and timeline preview.
-    if hasattr(ort, 'preload_dlls'):
+    if sys.platform == 'win32' and hasattr(ort, 'preload_dlls'):
         try:
             ort.preload_dlls()
         except Exception:
             pass
     available = set(ort.get_available_providers())
     failures = []
-    for provider in ('CUDAExecutionProvider', 'DmlExecutionProvider', 'CoreMLExecutionProvider', 'CPUExecutionProvider'):
+    if sys.platform == 'darwin':
+        session_options.intra_op_num_threads = 2
+        session_options.inter_op_num_threads = 1
+    for provider in _ort_provider_order(sys.platform):
         if provider not in available:
             continue
         if provider == 'CUDAExecutionProvider':
@@ -479,7 +496,7 @@ def _create_ort_session(ort, model_path, session_options):
 def _provider_label(provider):
     return {'CUDAExecutionProvider': 'GPU（NVIDIA CUDA）',
             'DmlExecutionProvider': 'GPU（DirectML）',
-            'CoreMLExecutionProvider': 'Apple Core ML'}.get(provider, 'CPU')
+            'CoreMLExecutionProvider': 'Apple Core ML（允许 CPU 回退）'}.get(provider, 'CPU')
 
 
 class RotoscopeWindow:
@@ -782,7 +799,7 @@ class RotoscopeWindow:
             self.read_button.configure(state='normal')
             messagebox.showwarning('选择视频', '请先选择一个可读取的视频文件。', parent=self.window)
             return
-        ffmpeg = shutil.which('ffmpeg')
+        ffmpeg = _matting_binary('ffmpeg', self.app)
         if not ffmpeg:
             self.loading_preview = False
             self.path_entry.configure(state='readonly' if self.embedded else 'normal')
@@ -815,7 +832,7 @@ class RotoscopeWindow:
         cancel_event = cancel_event or threading.Event()
         try:
             before = path.stat()
-            ffprobe = shutil.which('ffprobe')
+            ffprobe = _matting_binary('ffprobe', self.app)
             if not ffprobe:
                 raise RuntimeError('未找到 FFprobe，无法读取视频帧数并建立时间轨道。')
             metadata = _run_preview_command([ffprobe, '-v', 'error', '-select_streams', 'v:0',
@@ -996,7 +1013,7 @@ class RotoscopeWindow:
             scroll_y = max(0.0, min(total_h - ch, y + fy * size[1] - pointer_y))
             self.canvas.xview_moveto(scroll_x / max(1, total_w))
             self.canvas.yview_moveto(scroll_y / max(1, total_h))
-        if self.app is not None:
+        if self.app is not None and hasattr(self.app, '_record_cutout_preview_event'):
             self.app._record_cutout_preview_event(
                 "painted", (time.perf_counter() - render_started) * 1000
             )
@@ -1016,11 +1033,15 @@ class RotoscopeWindow:
         self._show_image(anchor)
 
     def _mouse_wheel_zoom(self, event, direction=None):
+        if sys.platform == 'darwin' and direction is None and not (getattr(event, 'state', 0) & 0x0008):
+            return self._scroll_canvas_wheel(event, 'x' if getattr(event, 'state', 0) & 0x0001 else 'y')
         if getattr(event, 'state', 0) & 0x0001:
             return self._scroll_canvas_wheel(event, 'x', direction)
+        if direction is None and not getattr(event, 'delta', 0): return 'break'
         if direction is None:
             direction = 1 if getattr(event, 'delta', 0) > 0 else -1
-        self._change_zoom(1.2 if direction > 0 else 1 / 1.2, event)
+        multiplier = math.exp(max(-12, min(12, getattr(event, 'delta', 0))) * .025) if sys.platform == 'darwin' and getattr(event, 'delta', 0) else (1.2 if direction > 0 else 1 / 1.2)
+        self._change_zoom(multiplier, event)
         return 'break'
 
     def _scroll_canvas_wheel(self, event, axis, direction=None):
@@ -1034,7 +1055,13 @@ class RotoscopeWindow:
                 delta = getattr(event, 'delta', 0)
                 direction = 1 if delta > 0 else -1
         scroll = self.canvas.xview_scroll if axis == 'x' else self.canvas.yview_scroll
-        scroll(-direction * 3, 'units')
+        delta = getattr(event, 'delta', 0)
+        if sys.platform == 'darwin' and delta:
+            units = -max(-30, min(30, int(delta) or (1 if delta > 0 else -1)))
+        elif direction is None or not delta and getattr(event, 'num', None) not in (4, 5):
+            return 'break'
+        else: units = -direction * 3
+        scroll(units, 'units')
         return 'break'
 
     def _space_pan_start(self, _event):
@@ -1462,7 +1489,7 @@ class RotoscopeWindow:
                 if scan_generation != self.mask_scan_generation:
                     return
             import onnxruntime as ort
-            ffmpeg = shutil.which('ffmpeg')
+            ffmpeg = _matting_binary('ffmpeg', self.app)
             if not ffmpeg:
                 raise RuntimeError('找不到 FFmpeg，无法生成逐帧人物预览。')
             model = self._person_model_path()
@@ -1729,7 +1756,8 @@ class RotoscopeWindow:
         app_root = Path(self.app.resource_dir) if self.app and hasattr(self.app, 'resource_dir') else (self.app.settings_path.parent if self.app else Path(__file__).resolve().parent.parent / 'dist')
         model_name = 'human_segmentation_segformer_b0_ps_512.onnx'
         legacy_name = 'human_segmentation_pphumanseg_2023mar.onnx'
-        names = (model_name, legacy_name) if high_resolution else (legacy_name, model_name)
+        # Selection preview, mask scan and export must use the same guide.
+        names = (model_name, legacy_name)
         candidates = [app_root / 'matting_models' / name for name in names]
         candidates.extend(app_root.parent / 'matting_models' / name for name in names)
         if self.app and not getattr(sys, 'frozen', False):
@@ -2070,7 +2098,7 @@ class RotoscopeWindow:
             self.events.put(('done', None, output, False))
 
     def _run_matting(self, source, output, roi, frame_size, contour_points=(), background_strokes=(), compact=False, smart_seed=None, prores=False, smart_corrections=(), smart_reference_bbox=None, repair_alpha=False, edge_cleanup=True):
-        ffmpeg, ffprobe = shutil.which('ffmpeg'), shutil.which('ffprobe')
+        ffmpeg, ffprobe = _matting_binary('ffmpeg', self.app), _matting_binary('ffprobe', self.app)
         if not ffmpeg or not ffprobe:
             raise RuntimeError('需要安装 FFmpeg（含 ffprobe），并将它加入 PATH。')
         # Existing-alpha repair uses the supplied matte directly; normal
@@ -2088,9 +2116,9 @@ class RotoscopeWindow:
         try:
             import onnxruntime as ort
         except ImportError as exc:
-            raise RuntimeError('缺少 ONNX Runtime。请运行源码\安装依赖.bat 后重启应用。') from exc
+            raise RuntimeError('缺少 Mac 抠图推理组件 ONNX Runtime，请修复应用运行库后重启。' if sys.platform == 'darwin' else '缺少 ONNX Runtime，请安装推理组件后重启应用。') from exc
 
-        if hasattr(ort, 'preload_dlls'):
+        if sys.platform == 'win32' and hasattr(ort, 'preload_dlls'):
             try:
                 ort.preload_dlls()
             except Exception:
@@ -2634,6 +2662,6 @@ class RotoscopeWindow:
     def _destroy_window(self):
         if self.window.winfo_exists():
             self.window.destroy()
-        if self.app:
+        if self.app and hasattr(self.app, 'on_rotoscope_closed'):
             self.app.on_rotoscope_closed(self)
 

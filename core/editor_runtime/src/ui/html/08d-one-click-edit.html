@@ -1,0 +1,17 @@
+<dialog id="oneClickEditDialog" class="one-click-edit-dialog">
+  <div class="row"><h3>一键剪辑 · 配置</h3><span class="grow"></span><button id="oneClickEditClose" class="btn" type="button">关闭</button></div>
+  <p class="small">用于已经处理好降噪和气口的视频。只核对错句、排重并添加字幕，完成后留在时间线检查，由你手动导出。</p>
+  <label>字幕样式<select id="oneClickEditStyle" class="btn" aria-label="一键剪辑字幕样式"></select></label>
+  <div class="one-click-edit-fields">
+    <label>字号<input id="oneClickEditSize" type="number" min="10" max="180" step="1"></label>
+    <label>字幕行数<select id="oneClickEditLines"><option value="1">单行</option><option value="2">双行</option></select></label>
+    <label>字幕宽度<input id="oneClickEditWidth" type="number" min="160" max="7680" step="10"></label>
+    <label>垂直位置<input id="oneClickEditY" type="number" min="-3840" max="3840" step="10"></label>
+  </div>
+  <div class="one-click-edit-preview" id="oneClickEditPreview" aria-label="所选字幕样式预览"></div>
+  <div class="small">预览用于检查字体和描边；动画以时间线播放为准。保存配置不启动处理。重新生成的文案字幕及自动剪切可以整体撤销。</div>
+  <p class="one-click-edit-rule">不确定的错词、重复和漏读保留正常问题标签，不强行通过、不自动删除。</p>
+  <progress id="oneClickEditProgress" max="100" value="0" hidden></progress>
+  <p id="oneClickEditStatus" role="status">请先选择并配置字幕样式。</p>
+  <div class="row"><button id="oneClickEditSave" class="btn" type="button">保存配置</button><span class="grow"></span><button id="oneClickEditCancel" class="btn" type="button" hidden>取消处理</button><button id="oneClickEditStart" class="btn primary" type="button">开始</button></div>
+</dialog>

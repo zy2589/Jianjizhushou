@@ -53,22 +53,58 @@ async function referencedPaths(root) {
 }
 
 async function validatedWorkspaceRoot(root, workspaceHint) {
-  if (!workspaceHint) return '';
-  const userDataRoot = path.resolve(workspaceHint);
-  if (path.basename(userDataRoot).toLowerCase() !== '用户数据') return '';
-  if (path.resolve(root).toLowerCase() !== path.join(userDataRoot,'编辑器数据').toLowerCase()) return '';
-  const workspace = path.dirname(userDataRoot);
-  if (!await noLinks(workspace)) return '';
-  try {
-    const [buildScript,packageFile,releaseDir,buildDir] = await Promise.all([
-      fs.stat(path.join(workspace,'build.ps1')),
-      fs.stat(path.join(workspace,'core','editor_runtime','package.json')),
-      fs.stat(path.join(workspace,'release')),
-      fs.stat(path.join(workspace,'.build')),
-    ]);
-    if (!buildScript.isFile() || !packageFile.isFile() || !releaseDir.isDirectory() || !buildDir.isDirectory()) return '';
-    return workspace;
-  } catch { return ''; }
+  let workspace='';
+  if(workspaceHint){const data=path.resolve(workspaceHint);if(path.basename(data)==='用户数据'&&path.resolve(root)===path.join(data,'编辑器数据'))workspace=path.dirname(data);}
+  const validate=async value=>{
+    if(!value||!path.isAbsolute(value)||!await noLinks(value))return '';
+    try{const names=['build.ps1','core/editor_runtime/package.json','release','.build'];const st=await Promise.all(names.map(name=>fs.stat(path.join(value,name))));return st[0].isFile()&&st[1].isFile()&&st[2].isDirectory()&&st[3].isDirectory()?value:'';}catch{return '';}
+  };
+  if(await validate(workspace))return workspace;
+  try{
+    const registry=path.join(root,'settings','managed-package-locations.json');
+    if(!await noLinks(registry))return '';
+    const record=readLargeJson(registry);
+    if(record.version!==1)return '';
+    return await validate(record.workspaceRoot);
+  }catch{return '';}
+}
+const releaseVersion=value=>String(value||'').match(/(\d+)\.(\d+)\.(\d+)/)?.slice(1).map(Number)||[];
+function olderVersion(left,right){const a=releaseVersion(left),b=releaseVersion(right);if(a.length!==3||b.length!==3)return false;for(let i=0;i<3;i++){if(a[i]!==b[i])return a[i]<b[i];}return false;}
+async function managedMacPackageRoots(workspace){
+  const base=path.join(workspace,'.build','localmac');let latest;
+  try{if(!await noLinks(path.join(base,'latest-installation.json')))return [];latest=readLargeJson(path.join(base,'latest-installation.json'));}catch{return [];}
+  if(!latest.revision||!releaseVersion(latest.version).length||latest.installedPath!=='/Applications/剪辑助手.app')return [];
+  const rollback=path.resolve(latest.backupPath||'');const result=[];
+  for(const entry of await fs.readdir(base,{withFileTypes:true})){
+    if(!entry.isDirectory()||entry.isSymbolicLink()||!/^installation-\d{8}-[a-z0-9-]+$/i.test(entry.name))continue;
+    const folder=path.join(base,entry.name),app=path.join(folder,'剪辑助手.app');
+    try{
+      const manifestFile=path.join(folder,'manifest.json'),info=path.join(app,'Contents','Info.plist');
+      if(!await noLinks(manifestFile)||!await noLinks(info))continue;
+      const manifest=readLargeJson(manifestFile),bytes=await fs.readFile(info);
+      if(manifest['Contents/Info.plist']!==crypto.createHash('sha256').update(bytes).digest('hex'))continue;
+      const xml=bytes.toString(),revision=xml.match(/<key>ClipAssistantRevision<\/key>\s*<string>([^<]+)<\/string>/)?.[1],version=xml.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/)?.[1];
+      if(!revision||revision===latest.revision||!olderVersion(version,latest.version))continue;
+      result.push(folder);
+    }catch{}
+  }
+  const backups=path.join(base,'install-backups');
+  if(!inside(backups,rollback))return result;
+  try{for(const entry of await fs.readdir(backups,{withFileTypes:true})){
+    if(!entry.isDirectory()||entry.isSymbolicLink()||!/^\d{8}-[a-z0-9-]+$/i.test(entry.name))continue;
+    const folder=path.join(backups,entry.name);if(inside(folder,rollback))continue;
+    try{const marker=path.join(folder,'installation.json');if(!await noLinks(marker))continue;const record=readLargeJson(marker);if(record.installedPath==='/Applications/剪辑助手.app'&&path.resolve(record.backupPath||'')===path.join(folder,'剪辑助手.app'))result.push(folder);}catch{}
+  }}catch(error){if(error.code!=='ENOENT')throw error;}
+  return result;
+}
+async function walkManagedPackage(directory,visit){
+  if(!await noLinks(directory))throw Error('旧包目录不允许是链接');
+  for(const entry of await fs.readdir(directory,{withFileTypes:true})){
+    const file=path.join(directory,entry.name);
+    if(entry.isSymbolicLink())await visit(file,'package-symlink');
+    else if(entry.isDirectory())await walkManagedPackage(file,visit);
+    else if(entry.isFile())await visit(file,'file');
+  }
 }
 
 async function packageRoots(workspace) {
@@ -87,6 +123,7 @@ async function packageRoots(workspace) {
         roots.push(path.join(build,entry.name));
     }
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  roots.push(...await managedMacPackageRoots(workspace));
   return roots;
 }
 
@@ -102,11 +139,12 @@ async function packageCandidates(workspace) {
       .filter(Boolean).sort().at(-1)||'';
   } catch (error) { if (error.code!=='ENOENT') throw error; }
   for (const directory of roots) {
-    await walk(directory, async file => {
-      const stat = await fs.lstat(file);
-      if (stat.isFile() && stat.nlink === 1 && stat.mtimeMs<cutoff)
-        files.push({file,size:stat.size,mtimeMs:stat.mtimeMs,ino:stat.ino});
-    });
+    const managed=inside(path.join(workspace,'.build','localmac'),directory);
+    const visit=async(file,kind='file')=>{
+      const stat=await fs.lstat(file);
+      if((stat.isFile()&&stat.nlink===1||managed&&stat.isSymbolicLink())&&stat.mtimeMs<(managed?startedAt:cutoff))files.push({file,size:stat.size,mtimeMs:stat.mtimeMs,ino:stat.ino,kind});
+    };
+    if(managed)await walkManagedPackage(directory,visit);else await walk(directory,visit);
   }
   const release = path.join(workspace,'release');
   try {
@@ -144,8 +182,8 @@ async function pythonBytecodeCandidates(workspace,cutoff) {
       return;
     }
     for (const entry of entries) {
-      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-      if (isWorkspaceRoot && ['.git','release','用户数据','.codex','node_modules'].includes(entry.name)) continue;
+      if (!entry.isDirectory() || entry.isSymbolicLink() || ['node_modules','vendor','runtime'].includes(entry.name)) continue;
+      if (isWorkspaceRoot && ['.git','release','用户数据','.codex','node_modules','.build','.venv','venv','runtime','vendor'].includes(entry.name)) continue;
       await visit(path.join(directory,entry.name));
     }
   }
@@ -165,13 +203,16 @@ async function cacheCandidates(root,workspace='') {
   const {paths:references,unreadableProjects} = await referencedPaths(root);
   const files = [];
   const cutoff = Math.min(startedAt,Date.now()-86400000);
-  const roots = ['previews/media','previews/timeline-audio','temp','transcript-cache',...browserCacheRoots];
+  const roots = ['previews/proxies','previews/waveforms','previews/denoise','previews/media','previews/timeline-audio','previews/tracks','temp','whisper-review-cache','transcript-cache',...browserCacheRoots];
   for (const name of roots) await walk(path.join(root,name),async file => {
     const relative = path.relative(root,file).replaceAll('\\','/');
-    const known = /^previews\/media\/[a-f0-9]{20}\.png$/i.test(relative)
+    const known = /^previews\/(?:proxies|waveforms|denoise)\/[a-f0-9]{64}\.(?:mp4|json|m4a)$/i.test(relative)
+      || /^previews\/media\/[a-f0-9]{20}\.png$/i.test(relative)
+      || /^previews\/tracks\/[a-f0-9]{64}\.mov$/i.test(relative)
       || /^previews\/timeline-audio\/[a-f0-9]{64}\.flac$/i.test(relative)
       || /^temp\/caption-raster-[a-f0-9-]+\/[^/]+\.png$/i.test(relative)
       || /^temp\/caption-concat-[a-f0-9-]+\/[^/]+$/i.test(relative)
+      || /^whisper-review-cache\/[a-f0-9]{64}\.json$/i.test(relative)
       || /^transcript-cache\/[a-f0-9]{64}\.json$/i.test(relative)
       || browserCacheRoots.some(cacheRoot => relative.startsWith(`${cacheRoot}/`));
     if (!known || references.has(normalized(file))) return;
@@ -201,7 +242,10 @@ export async function scanSafeCache(root, workspaceHint = '') {
   const categories = {caches:category(cache.files),packages:category(packages.files)};
   return {token,bytes:categories.caches.bytes+categories.packages.bytes,
     count:categories.caches.count+categories.packages.count,categories,
-    unreadableProjects:cache.unreadableProjects};
+    unreadableProjects:cache.unreadableProjects,
+    scope:{packageWorkspaceDetected:!!workspace,packageWorkspace:workspace,packageDirectories:packages.roots,
+      cacheMinimumAgeHours:24,sharedReferencedCachesPreserved:true,
+      packageScanNote:workspace?'仅扫描受管旧发布包和旧安装备份；保留当前版本、较新候选和最近回退备份':'尚未登记打包目录，不代表磁盘上没有旧版本包'}};
 }
 
 function sameFile(current, expected) {
@@ -215,9 +259,9 @@ async function removeFiles(expectedFiles, latestFiles, activityChanged = () => f
     if (activityChanged()) { skipped=expectedFiles.length-removed; break; }
     try {
       const fresh=current.get(item.file);
-      if (!sameFile(fresh,item) || !await noLinks(item.file)) { skipped++; continue; }
+      if (!sameFile(fresh,item) || !await noLinks(item.kind==='package-symlink'?path.dirname(item.file):item.file)) { skipped++; continue; }
       const stat = await fs.lstat(item.file);
-      if (!stat.isFile() || stat.nlink !== 1) { skipped++; continue; }
+      if (item.kind==='package-symlink'?!stat.isSymbolicLink():!stat.isFile()||stat.nlink!==1) { skipped++; continue; }
       if (activityChanged()) { skipped=expectedFiles.length-removed; break; }
       await fs.unlink(item.file); bytes+=item.size; removed++;
     } catch { skipped++; }

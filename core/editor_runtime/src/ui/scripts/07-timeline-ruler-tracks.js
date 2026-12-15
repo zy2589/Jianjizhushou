@@ -183,6 +183,15 @@ function rulerTickPlan(zoom) {
         if (scroll) timelineFitObserver.observe(scroll);
         if (labels) timelineFitObserver.observe(labels);
       }
+      function timelineTrackHeightPlan(preferred, available) {
+        const minimum = 56;
+        const values = preferred.map(height => Math.max(minimum, Number(height) || 68));
+        const total = values.reduce((sum, height) => sum + height, 0);
+        // Fit a small stack, but never squeeze additional rows until their
+        // controls/clips collapse. Larger stacks use the vertical viewport.
+        const scale = total > available ? Math.min(1, Math.max(available / total, minimum / Math.min(...values))) : 1;
+        return values.map(height => Math.max(minimum, Math.floor(height * scale)));
+      }
       function fitTimelineTrackHeights() {
         const scroll = $("timelineScroll"), labels = $("trackLabels"), content = $("timelineContent");
         if (!scroll || !labels || !content) return;
@@ -195,17 +204,12 @@ function rulerTickPlan(zoom) {
           const preferred = Number(row?.dataset.preferredHeight || label?.dataset.preferredHeight || state.trackHeights?.[key] || 68);
           return { row, label, preferred: Math.max(1, Number.isFinite(preferred) ? preferred : 68), laneCount: Math.max(1, Number(row?.dataset.laneCount) || 1) };
         }).filter((entry) => entry.row && entry.label);
-        content.style.height = `${available}px`;
-        content.style.minHeight = "0px";
         if (!entries.length) return;
-        const total = entries.reduce((sum, entry) => sum + entry.preferred, 0);
-        const scale = total > available ? available / total : 1;
-        const exact = entries.map((entry) => entry.preferred * scale);
-        const heights = exact.map((height) => Math.floor(height));
-        let remainder = (scale < 1 ? available : Math.min(available, total)) - heights.reduce((sum, height) => sum + height, 0);
-        const order = exact.map((height, index) => ({ index, fraction: height - Math.floor(height) }))
-          .sort((left, right) => right.fraction - left.fraction || left.index - right.index);
-        for (let index = 0; index < remainder && order.length; index++) heights[order[index % order.length].index] += 1;
+        const previousTop = scroll.scrollTop;
+        const heights = timelineTrackHeightPlan(entries.map(entry => entry.preferred), available);
+        const contentHeight = Math.max(available, heights.reduce((sum, height) => sum + height, 0));
+        content.style.height = `${contentHeight}px`;
+        content.style.minHeight = "0px";
         entries.forEach((entry, index) => {
           const height = Math.max(0, heights[index]);
           for (const element of [entry.label, entry.row]) {
@@ -233,8 +237,8 @@ function rulerTickPlan(zoom) {
             clip.style.height = `${Math.max(1, entry.laneCount > 1 ? laneHeight - 3 : height - 7)}px`;
           });
         });
-        scroll.scrollTop = 0;
-        labels.scrollTop = 0;
+        scroll.scrollTop = previousTop;
+        labels.scrollTop = scroll.scrollTop;
       }
       function renderTrackOrder() {
         const labels = $("trackLabels"),
@@ -373,12 +377,32 @@ function rulerTickPlan(zoom) {
         fitTimelineTrackHeights();
       }
       function renderTimeline() {
+        if (state.backgroundEdit) return;
+        bladeSnapCache = null;
         if (typeof syncCaptionCorrectionReviews === 'function') syncCaptionCorrectionReviews();
         const viewport = $("timelineScroll");
         const left = Math.max(0, (viewport.scrollLeft - viewport.clientWidth) / state.zoom);
         const right = (viewport.scrollLeft + viewport.clientWidth * 2) / state.zoom;
         timelineClipViewport = { zoom: state.zoom, width: viewport.clientWidth, left: left * state.zoom, right: right * state.zoom };
-        const pinned = new Set([...(state.selectedItems || []), state.selected, ...(state.compoundClips || []).flatMap(group => group.members || [])].filter(Boolean).map(item => item.id));
+        const compoundSpans=new Map();
+        if((state.compoundClips||[]).length){
+          const collections={video:mainClips(),audio:mainAudioClips(),videolayer:state.videoLayers,audioasset:state.audioAssets,image:state.images,text:state.titles,caption:state.captions,review:state.reviewCaptions,compound:state.compoundClips};
+          for(const [type,items] of Object.entries(collections))for(const item of items||[])compoundSpans.set(type+':'+item.id,item);
+          for(const group of state.compoundClips){
+            if(group.nestedTimeline)continue;
+            let start=Infinity,end=-Infinity;
+            for(const member of group.members||[]){const span=compoundSpans.get(member.type+':'+member.id);if(span){start=Math.min(start,Number(span.start||0));end=Math.max(end,Number(span.end||span.start||0));}}
+            if(Number.isFinite(start)&&Number.isFinite(end)){group.start=start;group.end=end;}
+          }
+        }
+        const pinned = new Set([state.selected].filter(Boolean).map(item => item.id));
+        for(const group of state.compoundClips || []) {
+          if(Number(group.end)<left||Number(group.start)>right)continue;
+          for(const audio of [false,true]) {
+            const member=(group.members||[]).find(m=>/audio/.test(m.type)===audio);
+            if(member)pinned.add(member.id);
+          }
+        }
         const visible = clip => pinned.has(clip.id) || (Number(clip.end) >= left && Number(clip.start) <= right);
         renderTrackOrder();
         renderRuler();
@@ -465,7 +489,8 @@ function rulerTickPlan(zoom) {
               const label = `${formatTime(issue.start, false)} · ${issue.label || "经文待核对"} · 识别：${issue.spokenText || "未读出"} · 原文：${issue.expectedText || "待核对"}`;
               return `<button type="button" class="caption-issue-marker" data-caption-issue="${escapeHtml(issue.id)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}" style="left:${Number(issue.start) * state.zoom}px;width:${Math.max(12, (Number(issue.end || issue.start) - Number(issue.start)) * state.zoom)}px">!</button>`;
             }).join("") : "";
-          row.innerHTML = `${gapSelection}${html}${issueMarkers}`;
+          const rowMarkup=`${gapSelection}${html}${issueMarkers}`;
+          if(row._clipAssistantMarkup!==rowMarkup){row.innerHTML=rowMarkup;row._clipAssistantMarkup=rowMarkup;}
           row.querySelectorAll("[data-caption-issue]").forEach(marker => {
             marker.onpointerdown = event => event.stopPropagation();
             marker.onclick = event => {
@@ -486,17 +511,16 @@ function rulerTickPlan(zoom) {
             label.style.height = laneHeight;
           }
         }
+        const renderedClipNodes=new Map([...$("timelineContent").querySelectorAll('.clip[data-type][data-id]')].map(node=>[node.dataset.type+':'+node.dataset.id,node]));
+        for(const node of renderedClipNodes.values())if(node.classList.contains('compound-member')){node.classList.remove('compound-member');delete node.dataset.compoundId;node.style.display='';node.title=node._compoundOriginalTitle||'';delete node._compoundOriginalTitle;}
+        $("timelineContent").querySelectorAll('[data-compound-proxy]').forEach(node=>node.remove());
         for (const group of state.compoundClips || []) {
-          const liveSpans = (group.members || []).map((member) => compoundSpanFor(member)).filter(Boolean);
-          if (liveSpans.length && !group.nestedTimeline) {
-            group.start = Math.min(...liveSpans.map((span) => Number(span.start || 0)));
-            group.end = Math.max(...liveSpans.map((span) => Number(span.end || span.start || 0)));
-          }
+          if(Number(group.end)<left||Number(group.start)>right)continue;
           const outerRows = new Map();
           for (const member of group.members || []) {
-            const clip = [...$("timelineContent").querySelectorAll(".clip[data-type][data-id]")]
-              .find((element) => element.dataset.type === member.type && element.dataset.id === member.id);
+            const clip = renderedClipNodes.get(member.type+':'+member.id);
             if (!clip) continue;
+            if(!clip.classList.contains("compound-member"))clip._compoundOriginalTitle=clip.title;
             clip.classList.add("compound-member");
             clip.dataset.compoundId = group.id;
             clip.title = `${group.name || "复合片段"} · 内部包含原始切口`;

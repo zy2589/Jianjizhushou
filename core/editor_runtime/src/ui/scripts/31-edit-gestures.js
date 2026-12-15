@@ -8,7 +8,10 @@
  surface.onpointerdown=function(e){
   const element=e.target.closest('.clip[data-type][data-id]');
   if(e.button!==0||!element||!['video','audio','videolayer','audioasset'].includes(element.dataset.type)||editTool==='blade'||selectionIsLocked(element.dataset.type,element.dataset.id))return original.call(this,e);
-  const mainTrackBodyGesture=['video','audio'].includes(element.dataset.type)&&!e.target.closest('[data-trim]')&&!(editTool==='trim'&&e.shiftKey);
+  const gestureEdge=e.target.closest('[data-trim]')?.dataset.trim;
+  const gestureKind=trimGestureKind(gestureEdge,e);
+  if(editTool==='trim'&&((trimGestureMode==='roll'&&!gestureEdge)||(trimGestureMode==='slide'&&gestureEdge)||(trimGestureMode==='slip'&&gestureEdge))&&!e.shiftKey&&!e.altKey){toast('请按当前修剪方式操作；A 返回选择模式');e.preventDefault();return;}
+  const mainTrackBodyGesture=['video','audio'].includes(element.dataset.type)&&!e.target.closest('[data-trim]')&&!['slide','slip'].includes(gestureKind);
   const before=JSON.stringify(projectData(true)),undoLength=state.undo.length;
   transaction={before,undoLength,pointer:e.pointerId};
   timelineHistoryTransaction=true;
@@ -19,7 +22,7 @@
   // Materialize all selected main instances before the original handler collects movement.
   if(!mainTrackBodyGesture)for(const item of [...(state.selectedItems||[])])if(['video','audio'].includes(item.type)&&!selectionIsLocked(item.type,item.id))materializeMainSegment(item.type,item.id);
   const obj=timelineObjectFor(type,id),edge=e.target.closest('[data-trim]')?.dataset.trim;
-  if(obj&&editTool==='trim'&&e.shiftKey){
+  if(obj&&['roll','slide'].includes(gestureKind)){
    materializeTimelineMedia();
    const items=editMediaItems().filter(x=>x.track===(obj.trackId||selectionTrackId(type,id))).sort((a,b)=>a.obj.start-b.obj.start);
    const index=items.findIndex(x=>x.obj===obj),anchor=items[index];
@@ -56,13 +59,14 @@
    if(advanced.kind==='slide'&&index===1){changed.start+=next.start-base.start;changed.end+=next.end-base.end;}
    else {const edge=index===0?'end':'start';changed=editTrim(own,edge,own[edge]+next[edge]-base[edge],{fps:timelineFrameRate(),rate});}
    Object.assign(item.obj,changed);updateTimelineClipGeometry(item.type,item.obj.id,item.obj);
+   if(item.type==='videolayer'&&index===(advanced.kind==='slide'?1:0))showLiveTrimPreview(item.obj);
   }));
  }
  document.addEventListener('pointermove',e=>{if(advanced?.pointer!==e.pointerId)return;pending=e;if(!frame)frame=requestAnimationFrame(()=>{frame=0;paint(pending);});},true);
  document.addEventListener('pointerup',e=>{if(transaction?.pointer===e.pointerId&&timelineDrag?.moving&&!timelineDrag.slip)transaction.moving=timelineDrag.moving.filter(x=>Math.abs(x.obj.start-x.originStart)>1e-7);},true);
  document.addEventListener('pointerup',e=>{
   if(!transaction||transaction.pointer!==e.pointerId)return;
-  if(frame){cancelAnimationFrame(frame);frame=0;}if(advanced)paint(e);
+  if(frame){cancelAnimationFrame(frame);frame=0;}if(advanced)paint(e);hideLiveTrimPreview();
   const before=transaction.before;
   if(transaction.moving?.length){
    materializeTimelineMedia();const movingIds=new Set(transaction.moving.map(x=>x.obj.id));

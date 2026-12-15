@@ -43,13 +43,14 @@ function darwinTypes(kind) {
   return "";
 }
 
-function powershellEncoded(script) {
+function powershellEncoded(script, input) {
   const encoded = Buffer.from(script, "utf16le").toString("base64");
   return spawnSync(
     "powershell.exe",
     ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
     {
       encoding: "utf8",
+      input,
       windowsHide: true,
       timeout: 10 * 60 * 1000,
       maxBuffer: 16 * 1024 * 1024,
@@ -87,6 +88,7 @@ export function runDialogProcess(command, args, options = {}) {
   return new Promise((resolve) => {
     execFile(command, args, {
       encoding: "utf8", windowsHide: true,
+      env: isDarwin ? { ...process.env, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" } : process.env,
       timeout: 10 * 60 * 1000, maxBuffer: 16 * 1024 * 1024,
       ...options,
     }, (error, stdout, stderr) => resolve({
@@ -232,7 +234,7 @@ export function fallbackFontFiles() {
     ];
   }
   return [
-    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/STHeiti Medium.ttc",
     "/System/Library/Fonts/Helvetica.ttc",
     "/System/Library/Fonts/Supplemental/Arial.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -330,7 +332,10 @@ if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
     ],
     { encoding: "utf8" },
   );
-  if (result.status !== 0) return [];
+  if (result.status !== 0) {
+    if (/-128/.test(result.stderr || "")) return [];
+    throw new Error("无法打开素材选择窗口：" + String(result.stderr || "系统未返回文件").slice(0, 500));
+  }
   return String(result.stdout || "")
     .split(/\r?\n/)
     .map((value) => value.trim())
@@ -404,12 +409,21 @@ Write-Output ([Windows.Forms.Clipboard]::GetText())
     if (result.status !== 0) throw new Error("无法读取系统剪贴板。");
     return result.stdout || "";
   }
-  const result = spawnSync("/usr/bin/pbpaste", [], {
+  const result = spawnSync("/usr/bin/pbpaste", ["-Prefer", "txt"], {
+    env: { ...process.env, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" },
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
   });
   if (result.status !== 0) throw new Error("无法读取系统剪贴板。");
   return result.stdout;
+}
+
+export function writeClipboard(text) {
+  const value = String(text ?? '');
+  const result = isWindows ? powershellEncoded('Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::SetText([Console]::In.ReadToEnd())',value)
+    : spawnSync('/usr/bin/pbcopy',[],{input:value,encoding:'utf8',timeout:5000,env:{...process.env,LANG:'en_US.UTF-8',LC_ALL:'en_US.UTF-8'}});
+  if(result.error || result.status!==0)throw new Error('无法写入系统剪贴板。');
+  return true;
 }
 
 export function revealFile(filePath) {

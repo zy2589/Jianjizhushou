@@ -16,7 +16,7 @@ function renderIssues() {
 }
       let captionInspectorKey = "";
       function editableCaptionTokens(text) {
-        const raw = String(text || "").match(/\d+:\d+(?:-\d+)?|[\$¥€£]\d+(?:\.\d+)?|\d+(?:\.\d+)?%|\d+(?:\.\d+)?(?:kg|km|m|cm|mm|px|ms|s)|[A-Za-z]\.(?:[A-Za-z]\.)+|[\p{L}\p{N}]+(?:[’'\-][\p{L}\p{N}]+)*|[^\s\p{L}\p{N}]/gu) || [];
+        const raw = String(text || "").normalize("NFC").match(/\d+:\d+(?:[–—-]\d+)?|[\$¥€£]\d+(?:\.\d+)?|\d+(?:\.\d+)?%|\d+(?:\.\d+)?(?:kg|km|m|cm|mm|px|ms|s)|[A-Za-z]\.(?:[A-Za-z]\.)+|\d+[.,]\d+|[\p{L}\p{N}]+(?:[’'\-][\p{L}\p{N}]+)*|[^\s\p{L}\p{N}]/gu) || [];
         const words = [];
         let prefix = "";
         let inDoubleQuote = false;
@@ -63,6 +63,21 @@ function renderIssues() {
           words[words.length - 1] += prefix;
         }
         return words;
+      }
+      function anytimeCaptionRange(words,index,expected){
+        if(String(expected||'').replace(/[^\p{L}]/gu,'').toLowerCase()!=='anytime')return null;
+        const key=word=>String(word?.display||'').replace(/[^\p{L}]/gu,'').toLowerCase();
+        for(const start of [index-1,index]){
+          const first=words[start],last=words[start+1];
+          if(!first||!last||key(first)!=='any'||key(last)!=='time')continue;
+          if(/[.!?,;:]$/u.test(String(first.display||'')))continue;
+          if([first,last].some(w=>w.userKept||w.matchType==='edited'))continue;
+          if(first.issueId&&last.issueId&&first.issueId!==last.issueId)continue;
+          const gap=Number(last.start)-Number(first.end);
+          if(!Number.isFinite(gap)||gap<-.005||gap>.3)continue;
+          return {start,end:start+2,first,last};
+        }
+        return null;
       }
       function timedCaptionWords(text, caption) {
         const tokens = editableCaptionTokens(text),
@@ -522,6 +537,7 @@ function renderIssues() {
         );
       }
       function updateInspector() {
+        if (state.backgroundEdit) return;
         const obj = currentObject() || state.videoTransform,
           s = currentStyle(),
           labels = {

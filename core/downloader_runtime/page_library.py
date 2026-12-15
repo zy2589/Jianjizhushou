@@ -227,10 +227,10 @@ class PageLibrary:
         self.text.pack(fill='both',expand=True)
         try:
             footer,source_phone=page_footer(page)
-            phone=source_phone if page.get('template_language') else self.template_1_phone()
+            phone=source_phone if page.get('template_language') else (self.template_1_phone() or source_phone)
             self.phone.set(phone)
             design=page_design(self.pages,str(number),self.app.theme.get(),self.app.layout.get(),read_style(self.path))
-            design['footer']=design['footer'].replace(source_phone,phone,1);design['phone']=phone;design['phone_input']=phone
+            design['footer']=design['footer'].replace(source_phone or '{phone}',phone or '{phone}',1);design['phone']=phone;design['phone_input']=phone
             design['template_language']=page.get('template_language','en')
             language_name=language_name_for_code(design['template_language']) or design['template_language']
             self.notice.configure(text=f'{language_name}模板 · 文案和号码独立保存；标题里的神、耶稣、圣灵会按所选语种自动高亮。白天/黑天主题会沿用当前设置。')
@@ -295,6 +295,7 @@ class PageLibrary:
                 save_footer(self.path,self.selected,footer)
                 save_phone(self.path,self.selected,phone)
             else:
+                footer=template_footer_with_phone(footer,self.phone.get())
                 save_footer(self.path,self.selected,footer)
                 self.save_template_1_phone(self.phone.get())
             self.catalog();self.reload(self.selected);self.notice.configure(text='引流文案和号码已保存。')
@@ -361,8 +362,8 @@ class PageLibrary:
         except Exception as exc:messagebox.showerror('无法重命名模板',str(exc),parent=self.window)
 
     def template_1_phone(self):
-        try:return json.loads(self.template_1_config.read_text(encoding='utf-8')).get('phone','+1(240)726-0061')
-        except (OSError,ValueError,TypeError):return '+1(240)726-0061'
+        try:return json.loads(self.template_1_config.read_text(encoding='utf-8')).get('phone','')
+        except (OSError,ValueError,TypeError):return ''
 
     def save_template_1_phone(self,phone):
         from page_cache import format_phone
@@ -396,7 +397,11 @@ class PageLibrary:
                 phone=page_footer({'text_elements':[{'type':'TEXT','role':'LOCAL_FOOTER','text':footer}]})[1]
                 save_footer(self.path,self.selected,footer)
                 save_phone(self.path,self.selected,phone)
-            else:save_footer(self.path,self.selected,footer)
+            else:
+                number=design.get('phone_input') or self.phone.get()
+                footer=template_footer_with_phone(footer,number)
+                save_footer(self.path,self.selected,footer)
+                self.save_template_1_phone(number)
             self.pages=read_pages(self.path);self.catalog()
         if self.selected is not None and 'local_style' in self.pages[self.selected]:
             from page_cache import save_local_style

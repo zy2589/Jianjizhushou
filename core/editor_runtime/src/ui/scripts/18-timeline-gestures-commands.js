@@ -1,3 +1,6 @@
+function isNativeContextClick(event) {
+  return event.button === 2 || (/Mac/.test(navigator.platform) && event.button === 0 && !!event.ctrlKey);
+}
 function scaleTimelineClipGeometry(ratio) {
         const content = $("timelineContent");
         if (!content || !Number.isFinite(ratio) || Math.abs(ratio - 1) < 1e-6) return;
@@ -373,6 +376,7 @@ function scaleTimelineClipGeometry(ratio) {
         else rulerScrubFrame = requestAnimationFrame(seek);
       }
       $("ruler").onpointerdown = (event) => {
+        if (isNativeContextClick(event)) return;
         const timelineMarker = event.target.closest("[data-timeline-marker]");
           if (timelineMarker) {
             const m = (state.timelineMarkers || []).find((item) => item.id === timelineMarker.dataset.timelineMarker);
@@ -421,7 +425,7 @@ function scaleTimelineClipGeometry(ratio) {
         syncPreviewAudio();
       });
       $("timelineContent").onpointerdown = (e) => {
-        if (e.button === 2) return; // 右键不启动拖拽/框选，由 contextmenu 处理
+        if (isNativeContextClick(e)) return; // Mac Control-click belongs to the context menu.
         const manualReview = e.target.closest('[data-edit-review]');
         if (manualReview) {
           manuallyEditReviewCaption(manualReview.dataset.editReview);
@@ -577,10 +581,10 @@ function scaleTimelineClipGeometry(ratio) {
           if (trimHandle) {
             const trimEdge = trimHandle.dataset.trim;
             const rowTrackId = clip.dataset.trackId || selectionTrackId(clip.dataset.type, clip.dataset.id);
-            const mainRollPair = ["video", "audio"].includes(clip.dataset.type)
+            const mainRollPair = trimGestureKind(trimEdge,e) === "roll" && ["video", "audio"].includes(clip.dataset.type)
               ? adjacentMainRollPair(clip.dataset.type, clip.dataset.id, trimEdge, rowTrackId)
               : null;
-            const overlayRollPair = !["video", "audio"].includes(clip.dataset.type)
+            const overlayRollPair = trimGestureKind(trimEdge,e) === "roll" && !["video", "audio"].includes(clip.dataset.type)
               ? adjacentOverlayRollPair(clip.dataset.type, clip.dataset.id, trimEdge, rowTrackId)
               : null;
             // A shared, contiguous boundary rolls both clips in the same lane.
@@ -680,7 +684,7 @@ function scaleTimelineClipGeometry(ratio) {
                 !(e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) &&
                 state.selectedItems.length > 1 &&
                 state.selectedItems.some(item => item.type === "caption" && item.id === clip.dataset.id),
-              slip: editTool === "trim" && e.altKey && ["videolayer", "audioasset"].includes(clip.dataset.type),
+              slip: trimGestureKind(null,e) === "slip" && ["videolayer", "audioasset"].includes(clip.dataset.type),
               slipOriginSourceStart: Number(obj.sourceStart || 0),
               slipSourceDuration: Number(obj.sourceDuration || obj.duration || 0),
             };
@@ -792,7 +796,7 @@ function scaleTimelineClipGeometry(ratio) {
         };
         e.preventDefault();
       };
-      function autoScrollTimelineDuringDrag(clientX) {
+      function autoScrollTimelineDuringDrag(clientX, clientY) {
         if (!timelineDrag || timelineDrag.marquee) return;
         const scroll = $("timelineScroll"); if (!scroll) return;
         if (!Number.isFinite(timelineDrag.originScrollLeft)) timelineDrag.originScrollLeft = scroll.scrollLeft;
@@ -801,6 +805,12 @@ function scaleTimelineClipGeometry(ratio) {
         if (clientX < rect.left + edge) velocity = -Math.pow((rect.left + edge - clientX) / edge, 1.35) * 22;
         else if (clientX > rect.right - edge) velocity = Math.pow((clientX - (rect.right - edge)) / edge, 1.35) * 22;
         if (velocity) scroll.scrollLeft = Math.max(0, scroll.scrollLeft + velocity);
+        if (Number.isFinite(clientY) && !timelineDrag.trim && !timelineDrag.slip) {
+          const margin = Math.min(40, rect.height / 4);
+          const vertical = clientY < rect.top + margin ? -Math.min(18, (rect.top + margin - clientY) / margin * 18)
+            : clientY > rect.bottom - margin ? Math.min(18, (clientY - rect.bottom + margin) / margin * 18) : 0;
+          if (vertical) scroll.scrollTop = Math.max(0, scroll.scrollTop + vertical);
+        }
       }
       function beginTimelineGesture() {
         if (!timelineGestureBefore) timelineGestureBefore = JSON.stringify(projectData(true));
@@ -839,7 +849,7 @@ function scaleTimelineClipGeometry(ratio) {
         if (editTool === "blade" && !timelineDrag && e.target.closest?.("#timelineMain"))
           setBladeGuide(previewBladeTime(e.clientX), true);
         if (timelineDrag?.pointer === e.pointerId) {
-          autoScrollTimelineDuringDrag(e.clientX);
+          autoScrollTimelineDuringDrag(e.clientX, e.clientY);
           if (timelineDrag.marquee) {
             const rect = $("timelineContent").getBoundingClientRect();
             const x = e.clientX - rect.left,
@@ -912,7 +922,13 @@ function scaleTimelineClipGeometry(ratio) {
               if(isMedia){
                 timelineDrag.trimOrigins ||= [object,...(state.avLinked&&object.linkGroupId?[...state.videoLayers,...state.audioAssets].filter(x=>x!==object&&x.linkGroupId===object.linkGroupId&&!selectionIsLocked(state.videoLayers.includes(x)?'videolayer':'audioasset',x.id)):[])].map(obj=>({obj,origin:{...obj},type:state.videoLayers.includes(obj)?'videolayer':'audioasset'}));
                 const origins=timelineDrag.trimOrigins,origin=origins[0].origin;
-                const target=snapTime(Number(origin[edge])+delta,object);
+                for(const item of origins)bindLegacyCaptionsToClip(item.origin,item.type);
+                timelineDrag.baseRipple ??= timelineDrag.isRipple;
+                timelineDrag.recoveryGap ??= recoverableSourceGap(origin,timelineDrag.trimType,edge);
+                const restoring=timelineDrag.recoveryGap>1e-7&&(edge==='end'?delta>0:delta<0);
+                timelineDrag.isRipple=timelineDrag.baseRipple||restoring;
+                const trimDelta=restoring?(edge==='end'?Math.min(delta,timelineDrag.recoveryGap):Math.max(delta,-timelineDrag.recoveryGap)):delta;
+                const target=snapTime(Number(origin[edge])+trimDelta,object);
                 const next=editLinkedTrim(origins.map(x=>x.origin),edge,target-origin[edge],{fps:timelineFrameRate(),ripple:timelineDrag.isRipple,bounds:origins.map(x=>timelineDrag.isRipple?{}:editNeighborBounds(x.origin,x.type))});
                 origins.forEach((item,index)=>{Object.assign(item.obj,next[index]);updateTimelineClipGeometry(item.type,item.obj.id,item.obj);});
               }else{
@@ -1166,8 +1182,8 @@ function scaleTimelineClipGeometry(ratio) {
       let timelineMoveFrame=0,timelineMoveEvent=null;
       function flushTimelinePointerMove(repeat=true){
         if(timelineMoveFrame)cancelAnimationFrame(timelineMoveFrame);timelineMoveFrame=0;
-        if(timelineMoveEvent){const event=timelineMoveEvent;timelineMoveEvent=null;const scroll=$('timelineScroll'),before=scroll.scrollLeft;handleTimelinePointerMove(event);
-          if(repeat&&timelineDrag&&scroll.scrollLeft!==before){timelineMoveEvent=event;timelineMoveFrame=requestAnimationFrame(()=>flushTimelinePointerMove());}
+        if(timelineMoveEvent){const event=timelineMoveEvent;timelineMoveEvent=null;const scroll=$('timelineScroll'),before=scroll.scrollLeft,beforeTop=scroll.scrollTop;handleTimelinePointerMove(event);updateLiveTrimDrag();
+          if(repeat&&timelineDrag&&(scroll.scrollLeft!==before||scroll.scrollTop!==beforeTop)){timelineMoveEvent=event;timelineMoveFrame=requestAnimationFrame(()=>flushTimelinePointerMove());}
         }
       }
       document.addEventListener('pointermove',event=>{timelineMoveEvent=event;if(!timelineMoveFrame)timelineMoveFrame=requestAnimationFrame(flushTimelinePointerMove);});
@@ -1260,7 +1276,11 @@ function scaleTimelineClipGeometry(ratio) {
             const object=timelineDrag.trimObject;
             const linked=state.avLinked?[...state.videoLayers,...state.audioAssets].filter(x=>x.linkGroupId&&x.linkGroupId===object.linkGroupId):[];
             const delta=(object.end-object.start)-(timelineDrag.originEnd-timelineDrag.originStart);
-            applyEditRipple(timelineDrag.originEnd,delta,[object,...linked]);
+            const ownerIds=new Set([object.id,...linked.map(x=>x.id)]);
+            const captions=state.captions.filter(c=>ownerIds.has(c.ownerClipId));
+            applyEditRipple(timelineDrag.originEnd,delta,[object,...linked,...captions]);
+            for(const item of timelineDrag.trimOrigins||[])moveBoundCaptions(item.obj,item.origin);
+            remapCaptionsFromSource(mainClips());
           }
           if (timelineDrag.trim && timelineDrag.mainTrimClip && !timelineDrag.rollEdit &&
               Number.isFinite(timelineDrag.mainTrimTime)) {
@@ -1585,6 +1605,7 @@ function scaleTimelineClipGeometry(ratio) {
           queueAutosave();
         };
       $("visualLayer").onpointerdown = (e) => {
+        if (isNativeContextClick(e)) return;
         const o = e.target.closest("[data-type]");
         if (!o) return;
         selectItem(
@@ -1616,6 +1637,7 @@ function scaleTimelineClipGeometry(ratio) {
         e.preventDefault();
       };
       $("captionPreview").onpointerdown = (e) => {
+        if (isNativeContextClick(e)) return;
         const caption = captionAtTime(state.currentTime);
         if (!caption) return;
         selectItem("caption", caption.id, false, false);
@@ -1636,11 +1658,13 @@ function scaleTimelineClipGeometry(ratio) {
         e.stopPropagation();
       };
       $("reviewPreview").onpointerdown = (e) => {
+        if (isNativeContextClick(e)) return;
         const id = e.currentTarget.dataset.id;
         if (id) selectIssue(id);
         e.preventDefault();
       };
       $("selectionBox").onpointerdown = (e) => {
+        if (isNativeContextClick(e)) return;
         const handle = e.target.closest("[data-handle]"),
           widthHandle = e.target.closest("[data-width-handle]"),
           rotateHandle = e.target.closest("[data-rotate-handle]");
@@ -1686,6 +1710,7 @@ function scaleTimelineClipGeometry(ratio) {
         e.stopPropagation();
       };
       $("video").onpointerdown = (e) => {
+        if (isNativeContextClick(e)) return;
         const clip = activeMainVideoClip();
         if (!clip) return;
         selectItem("video", clip.id, false, false);
@@ -1762,6 +1787,11 @@ function scaleTimelineClipGeometry(ratio) {
             scheduleFluidTimelineZoom(deltaPixels, e.clientX);
             return;
           }
+          if (!e.shiftKey && $("trackLabels").contains(e.target)) {
+            e.preventDefault();
+            $("timelineScroll").scrollTop += deltaPixels;
+            return;
+          }
           if (e.shiftKey && $("timelineScroll")) {
             e.preventDefault();
             $("timelineScroll").scrollLeft += Number(e.deltaY || e.deltaX || 0);
@@ -1773,8 +1803,7 @@ function scaleTimelineClipGeometry(ratio) {
         window.addEventListener(type, preventBrowserPageZoom, { passive: false, capture: true });
       }
       $("timelineScroll").addEventListener("scroll", () => {
-        if ($("timelineScroll").scrollTop) $("timelineScroll").scrollTop = 0;
-        if ($("trackLabels").scrollTop) $("trackLabels").scrollTop = 0;
+        $("trackLabels").scrollTop = $("timelineScroll").scrollTop;
         syncTimelineChrome();
         scheduleTimelineViewportRender();
       });
@@ -2157,6 +2186,8 @@ function scaleTimelineClipGeometry(ratio) {
       }
       function captionLayoutPayload(mode) {
         return {
+          script: $("scriptText")?.value || "",
+          language: state.manuscriptLanguage || state.creationLanguage || "en",
           captionLines: normalizeCaptionLineMode(mode ?? state.captionLines),
           naturalPunctuation: !!state.naturalCaptionPunctuation,
           maxWords: 10,

@@ -26,8 +26,7 @@
         const field=$(id), text=String(field?.value || '');
         if (!text.trim()) { toast('暂无可复制的文案'); return; }
         try {
-          if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
-          await navigator.clipboard.writeText(text);
+          await nativeCall('writeClipboard',text);
         } catch {
           const active=document.activeElement;
           field.focus(); field.select();

@@ -281,11 +281,14 @@
         if (!Number.isInteger(wordIndex) || !word || word.issueType !== "mismatch" || !word.expectedDisplay) return false;
         const tokens = editableCaptionTokens(String(word.expectedDisplay));
         if (!tokens.length) return false;
+        const joined=anytimeCaptionRange(caption.words,wordIndex,word.expectedDisplay);
+        const replacementBase=joined?{...word,originalDisplay:`${joined.first.originalDisplay||joined.first.display} ${joined.last.originalDisplay||joined.last.display}`,start:joined.first.start,end:joined.last.end,
+          ...(Number.isFinite(joined.first.sourceStart)&&Number.isFinite(joined.last.sourceEnd)?{sourceStart:joined.first.sourceStart,sourceEnd:joined.last.sourceEnd}:{})}:word;
         snapshot();
         const replacements = tokens.map((display, index) => {
-          const replacement = { ...word, display, matchType: "edited" };
+          const replacement = { ...replacementBase, display, matchType: "edited" };
           replacement.referenceExpected = word.expectedDisplay;
-          replacement.recognizedDisplay = word.originalDisplay || word.display;
+          replacement.recognizedDisplay = replacementBase.originalDisplay || replacementBase.display;
           delete replacement.issueType;
           delete replacement.expectedDisplay;
           replacement.issueId = '';
@@ -303,7 +306,7 @@
           }
           return replacement;
         });
-        caption.words.splice(wordIndex, 1, ...replacements);
+        caption.words.splice(joined?.start??wordIndex, joined?2:1, ...replacements);
         // Confirming an already displayed correction must also resolve its mark.
         const issueId = word.issueId;
         if (issueId && !state.captions.some(c => c.words?.some(w => w.issueId === issueId && w.issueType === 'mismatch'))) {
@@ -567,7 +570,7 @@
       if ($("generateAutoCaptions")) $("generateAutoCaptions").onclick = event=>generateAutoCaptions({forceRecognition:event.shiftKey});
       if ($("forceAlignScript")) $("forceAlignScript").onclick = forceAlignScriptCaptions;
       if ($("pasteAutoCaptionScript")) $("pasteAutoCaptionScript").onclick = async () => {
-        try { $("autoCaptionScript").value = await navigator.clipboard.readText(); queueAutosave(); }
+        try { $("autoCaptionScript").value = String(unwrap(await window.native.readClipboard())??""); queueAutosave(); }
         catch { toast("无法读取剪贴板，请手动粘贴"); }
       };
       if ($("clearAutoCaptionScript")) $("clearAutoCaptionScript").onclick = () => { $("autoCaptionScript").value = ""; queueAutosave(); };

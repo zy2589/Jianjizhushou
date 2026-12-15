@@ -36,6 +36,8 @@ if [[ "$("$NODE" -p 'process.versions.node')" != "22.23.5" || "$("$NODE" -p 'pro
 fi
 
 mkdir -p "$WORK" "$OUTPUT"
+"$PYTHON" -B "$ROOT/scripts/audit_macos_sources.py" --node "$NODE" --output "$BUILD/source-audit.json"
+"$PYTHON" -B "$ROOT/scripts/audit_source_contracts.py" --output "$BUILD/source-contract-audit.json"
 rm -rf "$DIST" "$PACKAGE_RESOURCES" "$ENGINE"
 mkdir -p "$DIST" "$PACKAGE_RESOURCES/ffmpeg" "$ENGINE/runtime/node" \
   "$ENGINE/Frameworks" "$ENGINE_MEDIA" "$ENGINE_EDITOR" "$OUTPUT"
@@ -46,6 +48,10 @@ pushd "$ROOT/core/editor_runtime" >/dev/null
 npm ci --no-audit --no-fund
 node src/ui/build.mjs
 popd >/dev/null
+
+# Package only after the current source and regression suites pass.
+"$NODE" --test "$ROOT"/tests/*.test.mjs
+PYTHONPATH="$ROOT:$ROOT/core/downloader_runtime${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON" -B -m unittest discover -s "$ROOT/tests" -p 'test_*.py'
 
 # Build the native Apple Silicon denoiser from a pinned upstream source tag and
 # its committed Cargo.lock instead of downloading an unverified executable.
@@ -77,6 +83,7 @@ cargo build --locked --release --manifest-path "$DFN_SOURCE/libDF/Cargo.toml" \
   --bin deep-filter --features bin,tract,wav-utils,transforms
 DEEP_FILTER="$DFN_SOURCE/target/release/deep-filter"
 "$DEEP_FILTER" --version
+bash "$ROOT/scripts/stage_whisper_macos.sh" "$ENGINE_MEDIA" "$WORK"
 cp "$DEEP_FILTER" "$ENGINE_MEDIA/deep-filter"
 cp "$DEEP_FILTER" "$PACKAGE_RESOURCES/deep-filter"
 chmod 755 "$ENGINE_MEDIA/deep-filter" "$PACKAGE_RESOURCES/deep-filter"
@@ -125,20 +132,59 @@ for binary in "$ENGINE_MEDIA/ffmpeg" "$ENGINE_MEDIA/ffprobe" \
   if ! otool -l "$binary" | grep -Fq '@executable_path/../../../Resources/剪辑助手内核/Frameworks'; then
     install_name_tool -add_rpath '@executable_path/../../../Resources/剪辑助手内核/Frameworks' "$binary"
   fi
+  # Changing load commands invalidates the original Mach-O signature.
+  codesign --force --sign - "$binary"
 done
 "$PACKAGE_RESOURCES/ffmpeg/ffmpeg" -version | head -n 1
 "$PACKAGE_RESOURCES/ffmpeg/ffprobe" -version | head -n 1
 
 cp "$NODE" "$ENGINE/runtime/node/node"
 chmod 755 "$ENGINE/runtime/node/node"
-swiftc -O -framework Security -o "$ENGINE/runtime/keychain-helper" "$ROOT/macos/KeychainHelper.swift"
+swiftc -target arm64-apple-macosx15.0 -O -framework Security -o "$ENGINE/runtime/keychain-helper" "$ROOT/macos/KeychainHelper.swift"
 chmod 755 "$ENGINE/runtime/keychain-helper"
+swiftc -parse-as-library -O -target arm64-apple-macosx26.0 "$ROOT/macos/AppleModelHelper.swift" -o "$ENGINE/runtime/apple-model-helper"
+codesign -f -s - "$ENGINE/runtime/apple-model-helper"
+swiftc -parse-as-library -O -target arm64-apple-macosx15.0 "$ROOT/macos/MediaProbeHelper.swift" -o "$ENGINE/runtime/media-probe-helper"
+codesign -f -s - "$ENGINE/runtime/media-probe-helper"
+swiftc -parse-as-library -O -target arm64-apple-macosx15.0 "$ROOT/macos/TrackPreviewHelper.swift" -o "$ENGINE/runtime/track-preview-helper"
+codesign -f -s - "$ENGINE/runtime/track-preview-helper"
 
-cp -R "$ROOT/core/editor_runtime/src/." "$ENGINE_EDITOR/src/"
+mkdir -p "$ENGINE_EDITOR/src"
+rsync -a --exclude='credential-seed/' --exclude='user-seed/' "$ROOT/core/editor_runtime/src/" "$ENGINE_EDITOR/src/"
+# Stage the two template layouts without contacts or local Canva history.
+DOWNLOADER="$(mktemp -d "$WORK/downloader.XXXXXXXX")"
+cp "$ROOT/core/downloader_runtime/"*.py "$DOWNLOADER/"
+cp -R "$ROOT/core/downloader_runtime/fonts" "$DOWNLOADER/"
+cp "$ROOT/core/downloader_runtime/custom-colors.json" "$ROOT/macos/templates/"*.json "$DOWNLOADER/"
 mkdir -p "$ENGINE/Modules/剪辑助手/剪辑界面/assets"
 cp -R "$ROOT/resources/editor-runtime/assets/." "$ENGINE/Modules/剪辑助手/剪辑界面/assets/"
 mkdir -p "$ENGINE_EDITOR/vendor"
 cp -R "$ROOT/core/editor_runtime/node_modules/node-pty" "$ENGINE_EDITOR/vendor/node-pty"
+chmod 755 "$ENGINE_EDITOR/vendor/node-pty/prebuilds/darwin-arm64/spawn-helper"
+(
+  cd "$ENGINE_EDITOR"
+  "$ENGINE/runtime/node/node" -e 'require("./vendor/node-pty").spawn("/usr/bin/true", []).onExit(({exitCode}) => process.exit(exitCode))'
+)
+# Shotcut omits drawtext and libass. Only use this binary for text jobs.
+TEXT_BASE=https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
+curl -fsSL --retry 3 "$TEXT_BASE/ffmpeg-darwin-arm64" -o "$ENGINE_MEDIA/ffmpeg-text"
+echo "a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584  $ENGINE_MEDIA/ffmpeg-text" | shasum -a 256 --check
+curl -fsSL --retry 3 "$TEXT_BASE/darwin-arm64.LICENSE" -o "$ENGINE_MEDIA/ffmpeg.LICENSE"
+chmod 755 "$ENGINE_MEDIA/ffmpeg-text"
+codesign -f -s - "$ENGINE_MEDIA/ffmpeg-text"
+"$ENGINE_MEDIA/ffmpeg-text" -hide_banner -filters > "$WORK/text-filters"
+grep -q ' drawtext ' "$WORK/text-filters"
+grep -q ' ass ' "$WORK/text-filters"
+mkdir -p "$ENGINE_EDITOR/node_modules/@fluidinference"
+cp -R "$ROOT/core/editor_runtime/vendor/fluidvad" "$ENGINE_EDITOR/node_modules/@fluidinference/"
+(
+  cd "$ENGINE_EDITOR"
+  "$ENGINE/runtime/node/node" --input-type=module -e '
+    import "./src/speech-vad.mjs";
+    import {createVad} from "@fluidinference/fluidvad";
+    await createVad();
+  '
+)
 cp "$ROOT/README.md" "$ENGINE/README.md"
 cp "$DFN_SOURCE/LICENSE" "$ENGINE/LICENSE-DeepFilterNet.txt"
 cp "$DFN_SOURCE/LICENSE-MIT" "$ENGINE/LICENSE-DeepFilterNet-MIT.txt"
@@ -188,7 +234,7 @@ iconutil -c icns "$ICONSET" -o "$WORK/ClipAssistant.icns"
   --hidden-import core.rotoscope \
   --add-data "$PACKAGE_RESOURCES:resources" \
   --add-data "$ROOT/assets:assets" \
-  --add-data "$ROOT/core/downloader_runtime:core/downloader_runtime" \
+  --add-data "$DOWNLOADER:core/downloader_runtime" \
   --distpath "$DIST" --workpath "$WORK/pyinstaller" \
   "$ROOT/剪辑助手.pyw"
 
@@ -197,8 +243,15 @@ if [[ ! -d "$APP" ]]; then
   echo "PyInstaller did not produce the macOS application bundle." >&2
   exit 1
 fi
+plutil -replace LSMinimumSystemVersion -string 15.0 "$APP/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "${CLIPASSIST_MACOS_VERSION:-0.1.0}" "$APP/Contents/Info.plist"
+plutil -replace CFBundleVersion -string 2026.12.13 "$APP/Contents/Info.plist"
 cp -R "$ENGINE" "$APP/Contents/Resources/剪辑助手内核"
 cp "$ROOT/README.md" "$APP/Contents/Resources/README.md"
+WHISPER_BUNDLED_MODELS='["tiny", "turbo-q5", "large-v3-q5"]'
+if [[ -f "$ENGINE_MEDIA/whisper-cli/ggml-ayira-large-v2-ht-q8_0.bin" ]]; then
+  WHISPER_BUNDLED_MODELS='["tiny", "turbo-q5", "large-v3-q5", "ayira-ht-q8"]'
+fi
 cat > "$APP/Contents/Resources/版本清单.json" <<EOF
 {
   "version": "ClipAssistant-macos-$TIMESTAMP",
@@ -209,6 +262,9 @@ cat > "$APP/Contents/Resources/版本清单.json" <<EOF
   "undici": "6.29.1",
   "shotcutMediaRuntime": "$SHOTCUT_VERSION",
   "deepFilterNet": "0.5.6",
+  "whisperCpp": "1.9.2",
+  "whisperMetal": true,
+  "whisperBundledModels": $WHISPER_BUNDLED_MODELS,
   "userDataIncluded": false,
   "credentialSeedIncluded": false,
   "signature": "ad-hoc; not notarized"
@@ -218,8 +274,20 @@ EOF
 # Ad-hoc signing protects bundle integrity but is not Developer ID signing or
 # notarization. A public release must disclose this until signing credentials
 # are configured for the project.
+"$PYTHON" "$ROOT/scripts/prune_macos_runtime.py" "$APP"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
+
+# Resources are sealed as data, so bundle verification alone misses invalid
+# signatures on the embedded editor's executables.
+for component in runtime/node/node runtime/keychain-helper runtime/track-preview-helper Modules/剪辑助手/media/{whisper-cli/whisper-cli,deep-filter,ffmpeg-text}; do
+  codesign --verify --strict "$APP/Contents/Resources/剪辑助手内核/$component"
+done
+for tool in ffmpeg ffprobe; do
+  binary="$APP/Contents/Resources/剪辑助手内核/Modules/剪辑助手/media/$tool"
+  codesign --verify --strict "$binary"
+  "$binary" -version >/dev/null
+done
 
 python_version="$($PYTHON --version 2>&1)"
 node_version="$("$APP/Contents/Resources/剪辑助手内核/runtime/node/node" --version)"

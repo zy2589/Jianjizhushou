@@ -165,12 +165,19 @@ class ClipAssistant:
             # Prefer that kernel (or an installed copy) so `运行剪辑助手.bat`
             # can still open the editor without pointing at a nonexistent
             # `<repository>\剪辑助手内核` directory.
-            local_app_data = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-            candidates = (
-                self.application_dir / ".build" / "剪辑助手内核",
-                self.application_dir / "release" / "剪辑助手" / "剪辑助手内核",
-                local_app_data / "Programs" / "剪辑助手" / "剪辑助手内核",
-            )
+            if sys.platform == "darwin":
+                candidates = (
+                    self.application_dir / "release" / "macOS" / "剪辑助手.app" / "Contents" / "Resources" / "剪辑助手内核",
+                    self.application_dir / ".build" / "macos" / "剪辑助手内核",
+                    Path("/Applications/剪辑助手.app/Contents/Resources/剪辑助手内核"),
+                )
+            else:
+                local_app_data = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+                candidates = (
+                    self.application_dir / ".build" / "剪辑助手内核",
+                    self.application_dir / "release" / "剪辑助手" / "剪辑助手内核",
+                    local_app_data / "Programs" / "剪辑助手" / "剪辑助手内核",
+                )
             executable = "node.exe" if os.name == "nt" else "node"
             required = (
                 Path("runtime") / "node" / executable,

@@ -70,7 +70,7 @@ function captionTextLayout() {
             style,
             boxWidth,
             scale,
-            lineMode: state.captionLines,
+            lineMode: style.captionLines ?? state.captionLines,
             measure: (text, _style, measuredFontSize, _scale, word) => {
               const base = measureCaptionWord(text, style, measuredFontSize);
               const marked = style.keywordMode === true && word?.emphasis === true && style.highlightEnabled !== false;
@@ -320,9 +320,9 @@ function captionTextLayout() {
         element.style.lineHeight = "0";
         element.style.fontSize = "0";
       }
-      function paintCaptionFrame(caption, style, time, boxWidth, scale = 1) {
+      function paintCaptionFrame(caption, style, time, boxWidth, scale = 1, scrollDocument = null) {
         const api = captionTextLayout();
-        const paintCaption = style.captionMotion === "vertical-scroll" ? captionScrollDocument() : caption;
+        const paintCaption = style.captionMotion === "vertical-scroll" ? scrollDocument || captionScrollDocument() : caption;
         const layout = layoutCaptionForCanvas(paintCaption, style, boxWidth * scale, scale);
         const overflow =
           typeof api.captionPaintOverflow === "function"
@@ -587,27 +587,50 @@ function captionTextLayout() {
           y: Number(y || 0) - (Number(frameH || 0) - Number(h || 0)) / 2,
         };
       }
-      async function rasterizeCaptionsForExport(onlyTime = null) {
-        const captions = (state.captions || []).filter(
+      const captionExportRasterCache = new Map();
+      async function rasterizeCaptionsForExport(onlyTime = null, sourceState = state) {
+        const captions = (sourceState.captions || []).filter(
           (item) =>
             String(item.text || "").trim() &&
-            state.trackVisibility[item.trackId || "caption"] !== false,
+            sourceState.trackVisibility[item.trackId || "caption"] !== false,
         );
         if (!captions.length) return { images: [], directory: "" };
-        const frameW = Math.round(state.width || 1080);
-        const frameH = Math.round(state.height || 1920);
+        const cacheKey=JSON.stringify([onlyTime,sourceState.projectId,sourceState.width,sourceState.height,
+          sourceState.captionLines,sourceState.captionStyle,sourceState.captionTransform,captions]);
+        const cached=captionExportRasterCache.get(cacheKey);
+        if(cached){
+          const availability=await nativeCall('assetAvailability',cached.images.map(image=>image.path));
+          const available=new Set(availability.filter(item=>item.exists).map(item=>item.path));
+          if(cached.images.every(image=>available.has(image.path)))
+            return {directory:cached.directory,images:cached.images.map(image=>({...image}))};
+          captionExportRasterCache.delete(cacheKey);
+        }
+        const frameW = Math.round(sourceState.width || 1080);
+        const frameH = Math.round(sourceState.height || 1920);
         const directory = await nativeCall("createCaptionRasterDir");
-        const style = state.captionStyle || {};
-        const scale = Math.max(0.2, Number(state.captionTransform.scale || 1));
-        const boxWidth = Number(state.captionTransform.width || frameW * 0.8);
-        const shiftX = Number(state.captionTransform.x || 0);
-        const shiftY = Number(state.captionTransform.y || 0);
+        const style = {...(sourceState.captionStyle || {}),captionLines:sourceState.captionLines};
+        const scale = Math.max(0.2, Number(sourceState.captionTransform.scale || 1));
+        const boxWidth = Number(sourceState.captionTransform.width || frameW * 0.8);
+        const shiftX = Number(sourceState.captionTransform.x || 0);
+        const shiftY = Number(sourceState.captionTransform.y || 0);
         const api = captionTextLayout();
         const highlightOn =
           (style.highlightEnabled !== false && style.keywordMode !== true) ||
           style.captionMotion === "vertical-scroll";
+        const scrollDocument = style.captionMotion === "vertical-scroll" ? withIsolatedProjectMatchState(sourceState,()=>captionScrollDocument()) : null;
         const images = [];
-        let serial = 0;
+        const frame = document.createElement("canvas");
+        frame.width = frameW; frame.height = frameH;
+        const ctx = frame.getContext("2d");
+        let serial = 0, pendingBytes = 0;
+        const pending = [];
+        const flush = async () => {
+          if(!pending.length)return;
+          const batch=pending.splice(0);pendingBytes=0;
+          const paths=await nativeCall('writeCaptionRasters',batch.map(item=>item.input));
+          if(!Array.isArray(paths)||paths.length!==batch.length)throw Error('字幕图片批次写入不完整');
+          batch.forEach((item,index)=>item.image.path=paths[index]);
+        };
         for (const caption of captions) {
           const segments =
             typeof api.captionHighlightSegments === "function"
@@ -617,26 +640,19 @@ function captionTextLayout() {
             const start = Number(segment.start || 0);
             const end = Number(segment.end || start);
             if (end <= start + 0.01 || (onlyTime != null && !(onlyTime >= start && onlyTime < end))) continue;
-            const shot = paintCaptionFrame(caption, style, start + 0.001, boxWidth, scale);
+            const shot = paintCaptionFrame(caption, style, start + 0.001, boxWidth, scale, scrollDocument);
             if (!shot?.canvas) continue;
-            const frame = document.createElement("canvas");
-            frame.width = frameW;
-            frame.height = frameH;
-            const ctx = frame.getContext("2d");
             ctx.clearRect(0, 0, frameW, frameH);
             ctx.drawImage(
               shot.canvas,
               frameW / 2 + shiftX - shot.width / 2,
               frameH / 2 + shiftY - shot.height / 2,
             );
-            const dest = await nativeCall("writeCaptionRaster", {
-              directory,
-              name: `c${serial}.png`,
-              dataUrl: frame.toDataURL("image/png"),
-            });
-            serial += 1;
-            images.push({
-              path: dest,
+            const dataUrl=frame.toDataURL("image/png");
+            if(pendingBytes+dataUrl.length>16*1024*1024)await flush();
+            const input={directory,name:`c${serial++}.png`,dataUrl};
+            const image={
+              path: "",
               start,
               end,
               x: 0,
@@ -650,9 +666,14 @@ function captionTextLayout() {
               trackId: "caption",
               compoundId: caption.compoundId || "",
               compoundStackOrder: Number(caption.compoundStackOrder || 0),
-            });
+            };
+            images.push(image);pending.push({input,image});pendingBytes+=dataUrl.length;
+            if(pending.length>=12)await flush();
           }
         }
+        await flush();
+        captionExportRasterCache.set(cacheKey,{directory,images:images.map(image=>({...image}))});
+        while(captionExportRasterCache.size>8)captionExportRasterCache.delete(captionExportRasterCache.keys().next().value);
         return { images, directory };
       }
       function applyTextBoxWidth(element, width, px = 1) {

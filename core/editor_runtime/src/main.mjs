@@ -1,3 +1,9 @@
+import {hasActiveSpeechWork} from "./whisper.mjs";
+import {prepareNativeTrackPreview} from './media/native-track-preview.mjs';
+import {projectSpeechSettings} from "./project-speech-policy.mjs";
+import {mediaBinary} from './media/core.mjs';
+import {verifiedRetakePlan,uncertainCorrectedRetakes} from './one-click-edit.mjs';
+import {reviewWhisperAudio} from './whisper-audio-review.mjs';
 import {sendRpcJson,failRpcJson} from './rpc-response.mjs';
 import {JsonChunkParser,bufferedJsonChunks} from './large-json-codec.mjs';
 import {applicationRoot} from './app-paths.mjs';
@@ -18,6 +24,10 @@ import http from "node:http";
 import crypto from "node:crypto";
 import { serveAsset } from "./asset-http.mjs";
 import { searchRelinkFolder } from './relink-search.mjs';
+import {mediaFingerprint} from './media-identity.mjs';
+import {cachedPreviewProxy, ensurePreviewProxy,proxyRecommended} from './media/preview-proxy.mjs';
+import {mediaTaskScheduler} from './media-task-scheduler.mjs';
+import {nativePlaybackSupport} from './native-playback.mjs';
 import { fileURLToPath } from "node:url";
 import {
   chooseFile,
@@ -27,6 +37,7 @@ import {
   defaultExportPath,
   isWindows,
   readClipboard,
+  writeClipboard,
   revealFile,
 } from "./platform.mjs";
 import {
@@ -86,10 +97,13 @@ import {
   startModelDownload,
   startAutoCaptionAnalysis,
   startScriptAnalysis,
+  modelPath, ensureWhisperCli, SPEECH_LANGUAGES,
 } from "./whisper.mjs";
 import {
   checkAntigravityStatus,
+  testAntigravityReview,
   getAntigravityLoginStatus,
+  cancelAntigravityLogin,
   clearGeminiKey,
   clearVertexSecrets,
   installAntigravityCli,
@@ -338,6 +352,8 @@ function startMediaAnalysis(filePath, kind, initial = {}, projectId = "") {
       // importing is immediate while rotation/display dimensions are always
       // refreshed even for projects created by an older ClipAssistant version.
       const metadata = await probeMediaAsync(filePath, { signal: controller.signal });
+      const identityStat=fs.statSync(filePath);
+      metadata.sourceIdentity={...initial.sourceIdentity,name:path.basename(filePath),size:identityStat.size,mtimeMs:Math.round(identityStat.mtimeMs),extension:path.extname(filePath).toLowerCase(),fingerprint:await mediaFingerprint(filePath)};
       if (controller.signal.aborted) throw Object.assign(new Error("素材分析已取消。"), { name: "AbortError", code: "ABORT_ERR" });
       job.progress = 0.15;
       job.result = { ...metadata, ...playbackAudioReference(filePath), analysisPending: true };
@@ -374,14 +390,27 @@ function startMediaAnalysis(filePath, kind, initial = {}, projectId = "") {
                 Math.ceil(Number(metadata.duration || 0) * 300),
               ),
             ),
-            { signal: controller.signal },
+            { signal: controller.signal,duration:metadata.duration },
           ).catch(() => []);
       if (controller.signal.aborted) throw Object.assign(new Error("素材分析已取消。"), { name: "AbortError", code: "ABORT_ERR" });
+      let proxyPath='';
+      if (kind === 'video' && process.platform === 'darwin') {
+        job.progress=.7;
+        const native=await nativePlaybackSupport(filePath,{signal:controller.signal});
+        if(native)metadata.nativePlayable=native.playable;
+        proxyPath=await ensurePreviewProxy(filePath,metadata,{signal:controller.signal}).catch(error=>{
+          if(controller.signal.aborted)throw error;
+          job.proxyWarning=error.message;return '';
+        });
+      }
       job.progress = 1;
       job.state = "completed";
       job.result = {
         ...metadata,
         waveform,
+        proxyPath,
+        proxyUrl:proxyPath ? registerAsset(proxyPath).url : '',
+        proxyWarning:job.proxyWarning || '',
         previewPath: generatedPreview || "",
         previewUrl: generatedPreview ? registerAsset(generatedPreview).url : "",
       };
@@ -491,6 +520,12 @@ function startAssetServer() {
         });
         output.on("finish", () => {
           if (stopped) return;
+          if (size === 0) {
+            try { fs.unlinkSync(destination); } catch {}
+            response.writeHead(400);
+            response.end("导入内容为空，请重新选择原素材");
+            return;
+          }
           response.setHeader("Content-Type", "application/json");
           response.writeHead(200);
           response.end(
@@ -552,9 +587,16 @@ function startAssetServer() {
         request.on("end", async () => {
           if (bodyTooLarge) return;
           response.setHeader("Content-Type", "application/json; charset=utf-8");
+          let args;
+          try { args = bodyBytes ? parser.finish() : []; }
+          catch (error) {
+            parser = null;
+            response.writeHead(400);
+            response.end(JSON.stringify({ok:false,error:{message:error.message,code:'RPC_INVALID_JSON'}}));
+            return;
+          }
+          parser = null;
           try {
-            const args = bodyBytes ? parser.finish() : [];
-            parser=null;
             const fn = Object.hasOwn(nativeMethods, name) ? nativeMethods[name] : null;
             if (typeof fn !== "function") throw new Error(`本机功能 ${name} 未加载`);
             const value = await fn(...(Array.isArray(args) ? args : []));
@@ -654,7 +696,7 @@ window.ClipAssistantPresetSafety = {sanitizePresetStyle: ${sanitizePresetStyle.t
     get(_target, prop) {
       if (prop === 'then') return undefined;
       if (prop === 'resolveDroppedFilePaths') return async () => { try { return {ok:true,value:await window.__desktopCall('droppedFiles')}; } catch(error) { return {ok:false,error:{message:error.message}}; } };
-      if (["startExport", "exportStatus", "cancelExport"].includes(String(prop)) && window.chrome?.webview && window.ClipAssistantMlt) {
+      if (${isWindows ? "true" : "false"} && ["startExport", "exportStatus", "cancelExport"].includes(String(prop)) && window.chrome?.webview && window.ClipAssistantMlt) {
         return async (...args) => {
           if (prop === "startExport") {
             const compiled = window.ClipAssistantMlt.compile(args[0] || {});
@@ -722,6 +764,11 @@ function playbackAudioReference(filePath) {
   const audioPath=filePath+'.audio.flac';
   return fs.existsSync(audioPath) ? {playbackAudioPath:audioPath,playbackAudioUrl:registerAsset(audioPath).url} : {};
 }
+function playbackProxyReference(filePath,kind='video') {
+  if(kind!=='video'||process.platform!=='darwin')return {proxyPath:'',proxyUrl:''};
+  const proxyPath=cachedPreviewProxy(filePath);
+  return {proxyPath,proxyUrl:proxyPath?registerAsset(proxyPath).url:''};
+}
 async function importedAsset(projectId, selected, kind) {
   if (!selected) return null;
   const uploaded = selected.startsWith(`${uploadDirectory()}${path.sep}`);
@@ -733,11 +780,13 @@ async function importedAsset(projectId, selected, kind) {
     assertNotSecret(selected, supportRoot());
     const staged = selected;
     const stat = fs.statSync(staged);
+    if (!stat.isFile() || stat.size === 0) throw new Error("素材是空文件，请重新选择原视频。");
     const sourceIdentity = {
       name: path.basename(selected),
       size: Number(stat.size || 0),
       mtimeMs: Math.round(Number(stat.mtimeMs || 0)),
       extension: path.extname(selected).toLowerCase(),
+      fingerprint:await mediaFingerprint(staged),
     };
     if (kind === "video" || kind === "audio") {
       const previewPath = cachedMediaPreview(staged, kind);
@@ -745,6 +794,7 @@ async function importedAsset(projectId, selected, kind) {
         kind,
         ...registerAsset(staged),
         ...playbackAudioReference(staged),
+        ...playbackProxyReference(staged,kind),
         originalPath: managed ? "" : selected,
         linked: !managed,
         managed,
@@ -805,7 +855,7 @@ function rehydrateMedia(
   ) || item?.originalPath || item?.path;
   if (!sourcePath || !fs.existsSync(sourcePath))
     return item
-      ? { ...item, missing: true, url: "", previewUrl: "", previewPath: "" }
+      ? { ...item, missing: true, url: "", previewUrl: "", previewPath: "", proxyUrl: "", proxyPath: "", playbackAudioUrl: "", playbackAudioPath: "" }
       : item;
   if (sourcePath !== item.path) item = { ...item, path: sourcePath };
   const registered = registerAsset(item.path);
@@ -817,7 +867,9 @@ function rehydrateMedia(
     const hydrated = {
       ...item,
       ...registered,
+      missing:false,
       ...playbackAudioReference(item.path),
+      ...playbackProxyReference(item.path,kind),
       previewPath: previewPath || "",
       previewUrl: previewPath ? registerAsset(previewPath).url : "",
     };
@@ -828,7 +880,7 @@ function rehydrateMedia(
       );
     if (
       analyzeMissing &&
-      (!Number(hydrated.duration || 0) ||
+      (!hydrated.sourceIdentity?.fingerprint || (kind==='video' && process.platform==='darwin' && proxyRecommended(hydrated) && !hydrated.proxyUrl) || !Number(hydrated.duration || 0) ||
         !previewPath ||
         (requireWaveform &&
           (!Array.isArray(hydrated.waveform) || !hydrated.waveform.length || waveformTooCoarse)))
@@ -1171,6 +1223,9 @@ async function smartFinishAnalyze(input = {}) {
   const sourceFps = Math.max(24, Math.min(60, Number(info.frameRate || 30)));
   const captionEndLimit = Math.max(0.04, outputDuration - 1 / sourceFps);
   const captions = buildCaptions(words, {
+    onBoundaryDiagnostics: report => console.info("CAPTION_BOUNDARIES "+JSON.stringify(report)),
+    script: String(input.script || ""),
+    language: input.language || aligned.language || 'en',
     maxWords: 10,
     maxChars: 34,
     maxLines: captionMatchLineLimit(input.captionLines),
@@ -1620,6 +1675,29 @@ nativeMethods = {
     version: appVersion,
     appName: "剪辑助手",
   })),
+  oneClickEditPlan: safe(async (input = {}) => {
+    const turbo=modelPath('turbo-q5'),large=modelPath('large-v3-q5');
+    const deadline=Date.now()+120000;
+    const plan=await verifiedRetakePlan(input, async candidate => {
+      if(Date.now()>deadline || !fs.existsSync(turbo) || !fs.existsSync(large))return [];
+      const evidence=[];
+      const issues=[{...candidate,id:candidate.id+'-earlier'},{...candidate,id:candidate.id+'-later',start:candidate.keepStart,end:candidate.keepEnd}];
+      for(const [model,label] of [[turbo,'turbo-q5'],[large,'large-v3-q5']]){
+        if(Date.now()>deadline)return [];
+        const cli=await ensureWhisperCli();
+        const result=await mediaTaskScheduler.schedule(()=>reviewWhisperAudio({
+          issues,inputPath:input.inputPath,sourceClips:input.sourceClips || [],
+          duration:input.duration,model,modelLabel:label,cli,
+          ffmpeg:mediaBinary('ffmpeg'),root:supportRoot(),language:input.language || 'auto',
+        }));
+        const valid=result.evidence.length===2&&result.evidence.every(item=>!item.error&&item.transcript);
+        evidence.push({model:label,takes:result.evidence.map(item=>item.transcript),transcript:result.evidence.map(item=>item.transcript).join(' | '),error:valid?'':'两次口播未完成独立复听'});
+      }
+      return evidence;
+    });
+    plan.pending.push(...uncertainCorrectedRetakes(input.operations||[]));
+    return plan;
+  }),
   loadOneClickPresets: safe(() => loadOneClickPresetSettings()),
   saveOneClickPresets: safe((input = {}) => saveOneClickPresetSettings(input)),
   smartFinishAnalyze: safe((input = {}) => smartFinishAnalyze(input)),
@@ -1649,7 +1727,7 @@ nativeMethods = {
       ratio: "9:16",
       data: {
         script,
-        manuscriptLanguage: "en",
+        manuscriptLanguage: SPEECH_LANGUAGES.some(item => item.id === String(input.language || "en").toLowerCase()) ? String(input.language || "en").toLowerCase() : "auto",
       },
     });
     console.info(`DOWNLOAD_PROJECT_CREATED request_id=${String(input.requestId || "")} project_id=${created.id}`);
@@ -1669,11 +1747,15 @@ nativeMethods = {
     typeof input === 'string' ? ['caches'] : input?.categories,
   )),
   deleteSelectedProject: safe(async (input = {}) => {
+    const busy=mediaTaskScheduler.status();
+    if(hasActiveSpeechWork()||busy.foregroundRunning||busy.backgroundRunning||busy.queued)throw Error('识别、导出或媒体处理仍在进行，请完成或取消后再删除工程');
     releaseProjectAssets(input.id);
     return deleteProject(input.id, {updatedAt: input.updatedAt, permanent: input.permanent === true});
   }),
   renameProject: safe((input = {}) => renameProject(input.projectId, input.name)),
   deleteProject: safe((id, options = {}) => {
+    const busy=mediaTaskScheduler.status();
+    if(hasActiveSpeechWork()||busy.foregroundRunning||busy.backgroundRunning||busy.queued)throw Error('识别、导出或媒体处理仍在进行，请完成或取消后再删除工程');
     return deleteProject(id, {updatedAt: options.updatedAt, permanent: options.permanent === true});
   }),
   releaseProjectAssets: safe((id) => releaseProjectAssets(id)),
@@ -1751,7 +1833,7 @@ nativeMethods = {
     if (!folder) return null;
     const results = [];
     for (const match of await searchRelinkFolder(folder, input.assets || [])) {
-      const row = {oldPath:match.asset.path,name:match.name,status:match.status};
+      const row = {oldPath:match.asset.path,name:match.name,status:match.status,matchMethod:match.matchMethod};
       if (match.status === 'matched') {
         try {
           assertNotSecret(match.path, supportRoot());
@@ -1850,6 +1932,7 @@ nativeMethods = {
   }),
   resolveDroppedFilePaths: safe(() => []),
   readClipboard: safe(() => readClipboard()),
+  writeClipboard: safe((text) => writeClipboard(text)),
   analyzePauses: safe((input) =>
     analyzePauses(input.path, input.options || {}),
   ),
@@ -1860,7 +1943,7 @@ nativeMethods = {
     applyCaptionPolish(input.captions || [], input.keepSpoken || [], input.issues || []),
   ),
   lookupCaptionWords: safe((input = {}) => ({status:'dictionary',items:dictionaryCaptionMeanings((input.items || []).slice(0,12))})),
-  captionMeaningFallback:safe((input={})=>({status:'dictionary',items:dictionaryCaptionMeanings((input.items||[]).slice(0,12))})),
+  captionMeaningFallback:safe((input={})=>input.language&&input.language!=='en'?{status:'unavailable',items:[]}:{status:'dictionary',items:dictionaryCaptionMeanings((input.items||[]).slice(0,12))}),
   reviewCaptionMeanings: safe((input = {}) => reviewCaptionMeanings(input)),
   hasDeepFilterEngine: safe(() => hasDeepFilterEngine()),
   hasDemucsEngine: safe(() => hasDemucsEngine()),
@@ -2037,6 +2120,7 @@ nativeMethods = {
   modelStatus: safe(() => modelStatus()),
   groqKeyStatus: safe(() => groqKeyStatus()),
   speechSettings: safe(() => speechStatus()),
+  activateProjectSpeechSettings: safe((data = {}) => saveSpeechSettings(projectSpeechSettings(data))),
   saveSpeechSettings: safe((input) => saveSpeechSettings(input || {})),
   saveGroqApiKey: safe((key) => saveGroqApiKey(key)),
   clearGroqApiKey: safe(() => clearGroqApiKey()),
@@ -2051,6 +2135,13 @@ nativeMethods = {
     if (!fs.existsSync(inputPath) || !fs.statSync(inputPath).isFile() || !["video", "audio"].includes(mediaKindForPath(inputPath))) throw Error("请选择有效音视频素材");
     return analyzeWaveformRange(inputPath, input.start, input.duration);
   }),
+  prepareNativeTrackPreview: safe(async input=>{
+    assertNotSecret(String(input?.inputPath||''),supportRoot());
+    if(!['video'].includes(mediaKindForPath(String(input?.inputPath||''))))throw Error('请选择有效视频素材');
+    const result=await prepareNativeTrackPreview(input);
+    return result ? {...result,url:registerAsset(result.path).url} : null;
+  }),
+  mediaActivity: safe(input=>mediaTaskScheduler.activity(input?.playing===true)),
   modelDownloadStatus: safe((jobId) => modelDownloadStatus(jobId)),
   cancelModelDownload: safe((jobId) => cancelModelDownload(jobId)),
   startScriptAnalysis: safe((input) => startScriptAnalysis(input)),
@@ -2059,6 +2150,9 @@ nativeMethods = {
   cancelAutoCaptionAnalysis: safe((jobId) => cancelAutoCaptionAnalysis(jobId)),
   regroupCaptions: safe((input) =>
     regroupProjectCaptions(input?.captions || [], {
+      onBoundaryDiagnostics: report => console.info("CAPTION_REFLOW_BOUNDARIES "+JSON.stringify(report)),
+      script: String(input?.script || ""),
+      language: input?.language || "en",
       captionLines: input?.captionLines ?? 1,
       boxWidth: input?.boxWidth,
       canvasWidth: input?.canvasWidth || input?.width,
@@ -2094,7 +2188,9 @@ nativeMethods = {
     });
   }),
   checkAntigravityStatus: safe(() => checkAntigravityStatus()),
+  testAntigravityReview: safe(() => testAntigravityReview()),
   getAntigravityLoginStatus: safe(() => getAntigravityLoginStatus()),
+  cancelAntigravityLogin: safe(() => cancelAntigravityLogin()),
   installAntigravityCli: safe(() => installAntigravityCli()),
   openAntigravityLogin: safe((input = {}) => openAntigravityLogin(input || {})),
   submitAntigravityAuthorizationCode: safe((input) => submitAntigravityAuthorizationCode(input || {})),
@@ -2149,6 +2245,11 @@ nativeMethods = {
     rasterDirectories.set(path.resolve(directory), fs.realpathSync(directory));
     return directory;
   }),
+  writeCaptionRasters: safe((inputs = []) => {
+    if(!Array.isArray(inputs) || inputs.length>16 || inputs.reduce((n,item)=>n+String(item?.dataUrl || '').length,0)>32*1024*1024)
+      throw Error('字幕图片批次过大，请重试导出');
+    return inputs.map(input=>writeRaster(input,rasterDirectories));
+  }),
   writeCaptionRaster: safe((input = {}) => {
     return writeRaster(input, rasterDirectories);
   }),
@@ -2197,6 +2298,7 @@ let quitting = false;
 function requestExit() {
   if (quitting) return;
   quitting = true;
+  mediaTaskScheduler.shutdown();
   try { assetServer?.closeAllConnections?.(); } catch {}
   try { assetServer?.close?.(); } catch {}
   setTimeout(() => process.exit(0), 120);

@@ -1,7 +1,8 @@
+import {haitianWordKey} from "./language-specific.mjs";
 import {displayWords,normalizeWord} from './engine.mjs';
 
-const token=s=>displayWords(s?.text).length===1 ? normalizeWord(s.text) : '';
-function closeSpelling(a,b) {
+
+function englishCloseSpelling(a,b) {
  if(a===b)return !!a;
  if(!/^[a-z]{4,}$/.test(a)||!/^[a-z]{4,}$/.test(b)||Math.abs(a.length-b.length)!==1)return false;
  return a.length>b.length?a.startsWith(b):b.startsWith(a);
@@ -9,8 +10,11 @@ function closeSpelling(a,b) {
 
 // Never deduplicate by spelling or timestamps alone. A fresh, unprompted audio
 // transcription must contain the full bounded context with exactly one copy.
-export async function verifyAdjacentAsrEchoes({segments,duration,transcribe,maxChecks=12}) {
+export async function verifyAdjacentAsrEchoes({segments,duration,transcribe,maxChecks=12,language="en"}) {
  if(typeof transcribe!=='function')return segments;
+ const normalize=language==='en'?normalizeWord:haitianWordKey;
+ const token=s=>displayWords(s?.text).length===1 ? normalize(s.text) : '';
+ const closeSpelling=(a,b)=>language==='en'?englishCloseSpelling(a,b):!!a&&a===b;
  const original=segments.map(s=>({...s})).sort((a,b)=>a.start-b.start),result=[];
  let checks=0;
  for(let i=0;i<original.length;i++) {

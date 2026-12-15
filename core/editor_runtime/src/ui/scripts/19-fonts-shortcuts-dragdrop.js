@@ -169,6 +169,91 @@ function registerFontFace(font) {
           path: option.dataset.path || "",
         });
       };
+      // Native WKWebView select popups run a nested AppKit menu loop.
+      // Tk cannot safely re-enter Python from that loop on macOS.
+      if (/Mac/.test(navigator.platform)) {
+        let menu = null;
+        const closeSelectMenu = () => { menu?.remove(); menu = null; };
+        const openSelectMenu = select => {
+          if (select.disabled) return;
+          closeSelectMenu();
+          const rect = select.getBoundingClientRect();
+          menu = document.createElement("div");
+          menu.setAttribute("role","listbox");
+          Object.assign(menu.style,{position:"fixed",zIndex:"2147483647",
+            left:Math.max(4,Math.min(rect.left,innerWidth-280))+"px",
+            top:Math.min(rect.bottom,innerHeight-220)+"px",minWidth:Math.max(220,rect.width)+"px",
+            maxWidth:"90vw",maxHeight:"210px",overflowY:"auto",padding:"4px",
+            background:"#24262b",color:"#fff",border:"1px solid #666",borderRadius:"6px",
+            boxShadow:"0 6px 24px #0008"});
+          for (const option of select.options) {
+            if (option.hidden) continue;
+            const item=document.createElement("button");
+            item.type="button";item.textContent=option.textContent;
+            item.disabled=option.disabled || option.parentElement?.disabled;
+            item.setAttribute("role","option");
+            item.setAttribute("aria-selected",String(option.selected));
+            Object.assign(item.style,{display:"block",width:"100%",textAlign:"left",
+              padding:"7px 10px",border:"0",color:"#fff",
+              background:option.selected?"#40516b":"transparent",cursor:"pointer"});
+            item.onclick=()=>{select.value=option.value;closeSelectMenu();
+              select.dispatchEvent(new Event("input",{bubbles:true}));
+              select.dispatchEvent(new Event("change",{bubbles:true}));select.focus();};
+            menu.appendChild(item);
+          }
+          // A modal dialog makes the rest of the document inert, and its top
+          // layer also paints above body popups regardless of their z-index.
+          // Keep the custom select inside the owning dialog.
+          const owner = select.closest('dialog[open]') || document.body;
+          owner.appendChild(menu);
+          if (owner !== document.body) owner.addEventListener('close', closeSelectMenu, {once:true});
+          menu.querySelector('[aria-selected="true"]')?.focus();
+        };
+        document.addEventListener("mousedown",event=>{
+          const select=event.target.closest?.("select");
+          if(select){event.preventDefault();event.stopImmediatePropagation();openSelectMenu(select);}
+          else if(menu && !menu.contains(event.target))closeSelectMenu();
+        },true);
+        document.addEventListener("keydown",event=>{
+          if(event.key==="Escape" && menu){event.preventDefault();closeSelectMenu();return;}
+          if(menu && ["ArrowDown","ArrowUp"].includes(event.key)){
+            event.preventDefault();
+            const options=[...menu.querySelectorAll("button:not(:disabled)")];
+            const index=options.indexOf(document.activeElement);
+            options[(index+(event.key==="ArrowDown"?1:-1)+options.length)%options.length]?.focus();
+            return;
+          }
+          if(event.target.matches?.("select") && [" ","Enter","ArrowDown","ArrowUp"].includes(event.key)){
+            event.preventDefault();event.stopImmediatePropagation();openSelectMenu(event.target);
+          }
+        },true);
+        window.addEventListener("resize",closeSelectMenu);
+      }
+      // Embedded WKWebView does not always receive Tk's native Paste action.
+      async function pasteIntoCredential(input) {
+        const text = await nativeCall("readClipboard");
+        const start = input.selectionStart ?? input.value.length;
+        const end = input.selectionEnd ?? start;
+        input.setRangeText(String(text || "").trim(), start, end, "end");
+        input.dispatchEvent(new Event("input", {bubbles:true}));
+        input.focus();
+      }
+      for (const input of document.querySelectorAll('input[type="password"]')) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn";
+        button.textContent = "粘贴";
+        button.setAttribute("aria-label", "从剪贴板粘贴到密钥输入框");
+        button.onclick = () => pasteIntoCredential(input).catch(error => toast(error.message));
+        input.insertAdjacentElement("afterend", button);
+        input.addEventListener("keydown", event => {
+          if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v") {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            void pasteIntoCredential(input).catch(error => toast(error.message));
+          }
+        });
+      }
       $("pasteScript").onclick = async () => {
         try {
           const text = unwrap(await window.native.readClipboard());
@@ -176,6 +261,7 @@ function registerFontFace(font) {
             start = a.selectionStart || 0,
             end = a.selectionEnd || 0;
           a.setRangeText(text, start, end, "end");
+          a.dispatchEvent(new Event('input',{bubbles:true}));
           a.focus();
         } catch (e) {
           toast(e.message);
@@ -413,8 +499,8 @@ function registerFontFace(font) {
           const status = unwrap(await window.native.checkAntigravityStatus());
           await fillReviewSettings(status);
           toast(
-            status.antigravityState === "ready"
-              ? "Antigravity 已就绪"
+            status.antigravityLoggedIn === true
+              ? "Google 套餐已登录，可点测试纠错验证"
               : status.antigravityState === "need-login"
                 ? "已安装，还需要登录"
                 : status.antigravityHint || "检测完成",
@@ -425,6 +511,18 @@ function registerFontFace(font) {
           toast(e.message);
         }
       };
+      if ($("testAntigravityReview")) $("testAntigravityReview").onclick = async () => {
+        const button=$("testAntigravityReview");button.disabled=true;
+        $("antigravityHint").textContent="正在用 Google 套餐实际复核英、法语样例…";
+        try {
+          await persistReviewSettings();
+          const result=unwrap(await window.native.testAntigravityReview());
+          await fillReviewSettings(result);toast("Google 套餐实际纠错测试通过");
+        } catch(error) {
+          $("antigravityHint").className="status error";
+          $("antigravityHint").textContent=error.message;toast(error.message);
+        } finally {button.disabled=false;}
+      };
       if ($("installAntigravity")) $("installAntigravity").onclick = async () => {
         $("antigravityHint").className = "status";
         $("antigravityHint").textContent = "正在运行官方安装脚本，可能需要一两分钟…";
@@ -433,7 +531,7 @@ function registerFontFace(font) {
           await persistReviewSettings();
           const status = unwrap(await window.native.installAntigravityCli());
           await fillReviewSettings(status);
-          toast(status.antigravityState === "ready" ? "安装完成，已就绪" : "安装完成，请再点登录");
+          toast(status.antigravityLoggedIn === true ? "安装完成，已就绪" : "安装完成，请再点登录");
         } catch (e) {
           $("antigravityHint").className = "status error";
           $("antigravityHint").textContent = e.message;
@@ -442,18 +540,39 @@ function registerFontFace(font) {
           $("installAntigravity").disabled = false;
         }
       };
-      if ($("loginAntigravity")) $("loginAntigravity").onclick = async () => {
+      const manualLogin = $("manualAgyLogin");
+      if ($("cancelAgyLogin")) $("cancelAgyLogin").onclick=async()=>{
+        unwrap(await window.native.cancelAntigravityLogin());
+        $("antigravityHint").textContent="已取消本次登录，可以重新选择浏览器后登录。";
+      };
+      if (manualLogin && /Mac/.test(navigator.platform)) {
+        manualLogin.hidden = false;
+        manualLogin.onclick = () => startAgyLogin(true);
+      }
+      if ($("loginAntigravity")) $("loginAntigravity").onclick = () => startAgyLogin(false);
+      async function startAgyLogin(manual) {
         try {
           await persistReviewSettings();
-          const result = unwrap(await window.native.openAntigravityLogin({source:"review-settings",userInitiated:true}));
+          const result = unwrap(await window.native.openAntigravityLogin({source:"review-settings",userInitiated:true,manual}));
           $("antigravityHint").className = "status";
           $("antigravityHint").textContent = result.alreadyOpen
             ? "登录流程仍在运行，正在确认 Google 授权是否已打开…"
             : "agy 已启动，正在等待 Google 登录选项…";
-          for (let attempt = 0; attempt < 60; attempt += 1) {
+          for (let attempt = 0; attempt < (/Mac/.test(navigator.platform) ? 480 : 60); attempt += 1) {
             await new Promise(resolve => setTimeout(resolve, 500));
             const login = unwrap(await window.native.getAntigravityLoginStatus());
-            if (login.oauthSelectionSent || login.stage === "waiting-for-browser") {
+            if (login.stage === "cancelled") return;
+            if (login.stage === "waiting-for-browser") $("antigravityHint").textContent = "请在浏览器完成 Google 授权，完成后将自动检测登录状态。";
+            if (login.stage === "finished") {
+              $("checkAntigravity").click();
+              return;
+            }
+            if (login.stage === "waiting-for-code") {
+              $("antigravityHint").textContent = "请完成浏览器授权，将授权码粘贴到下方并提交。";
+              $("antigravityAuthCode").focus();
+              return;
+            }
+            if (!/Mac/.test(navigator.platform) && !login.error && login.oauthSelectionSent && login.active) {
               $("antigravityHint").className = "status";
               $("antigravityHint").textContent = "已启动 Google 登录。完成浏览器授权后点「检测」；若页面显示授权码，再粘贴到下方提交。";
               toast("Google 登录已启动");
@@ -492,20 +611,27 @@ function registerFontFace(font) {
           if (!result.submitted) throw new Error("授权码没有提交，请重试。");
           input.value = "";
           let status = null;
-          for (let attempt = 0; attempt < 8; attempt += 1) {
+          for (let attempt = 0; attempt < 90; attempt += 1) {
             await new Promise((resolve) => setTimeout(resolve, 1000));
+            const login = unwrap(await window.native.getAntigravityLoginStatus());
+            if (login.error) throw new Error(login.error);
+            if (login.active) {
+              $("antigravityHint").textContent = "授权码已提交，正在等待 Google 完成授权…";
+              continue;
+            }
             status = unwrap(await window.native.checkAntigravityStatus());
-            if (status.antigravityState === "ready" || status.antigravityState === "error") break;
+            if (status.antigravityLoggedIn === true || status.antigravityState === "error") break;
           }
+          if (!status) throw new Error("登录进程仍未完成。请检查浏览器授权页面及网络，再点检测确认；不要重复提交同一个授权码。");
           await fillReviewSettings(status || undefined);
-          if (status?.antigravityState === "ready") {
+          if (status?.antigravityLoggedIn === true) {
             toast("Antigravity 授权成功");
           } else if (status?.antigravityState === "error") {
             $("antigravityHint").className = "status error";
             toast(status.antigravityHint || "Antigravity 授权检查失败");
           } else {
             $("antigravityHint").className = "status warn";
-            $("antigravityHint").textContent = "暂未检测到登录。请确认验证码完整且未过期；需要时重新点「登录」获取新码。";
+            $("antigravityHint").textContent = "Google 尚未确认本次登录。请查看浏览器授权结果或点击检测；无需重复提交同一个授权码。";
             toast("暂未检测到 Antigravity 登录");
           }
         } catch (e) {
@@ -549,7 +675,7 @@ function registerFontFace(font) {
       $("clearAssemblyAIKey").onclick = clearAssemblyAIKey;
       if ($("downloadLocalModel")) $("downloadLocalModel").onclick = downloadModel;
       $("speechEngine").onchange = async () => {
-        unwrap(await window.native.saveSpeechSettings({ engine: $("speechEngine").value }));
+        unwrap(await saveActiveProjectSpeechSettings({ engine: $("speechEngine").value }));
         await checkModel();
         const labels = {
           gemini: "Gemini / Vertex",
@@ -563,7 +689,7 @@ function registerFontFace(font) {
       if ($("localWhisperModel"))
         $("localWhisperModel").onchange = async () => {
           unwrap(
-            await window.native.saveSpeechSettings({
+            await saveActiveProjectSpeechSettings({
               localModel: $("localWhisperModel").value,
             }),
           );
@@ -596,10 +722,11 @@ function registerFontFace(font) {
           const item = event.target.closest("[data-lang]");
           if (!item) return;
           unwrap(
-            await window.native.saveSpeechSettings({
+            await saveActiveProjectSpeechSettings({
               speechLanguage: item.dataset.lang,
             }),
           );
+          if (state.editorActive) { state.manuscriptLanguage = item.dataset.lang; renderManuscriptLanguageOptions(); queueAutosave(); }
           closeSpeechLanguageCombo();
           await checkModel();
           toast("识别语言已保存");
@@ -607,7 +734,8 @@ function registerFontFace(font) {
       document.querySelectorAll("[data-speech-language-quick]").forEach((button) => {
         button.onclick = async () => {
           const speechLanguage = button.dataset.speechLanguageQuick;
-          unwrap(await window.native.saveSpeechSettings({ speechLanguage }));
+          unwrap(await saveActiveProjectSpeechSettings({ speechLanguage }));
+          if (state.editorActive) { state.manuscriptLanguage = speechLanguage; renderManuscriptLanguageOptions(); queueAutosave(); }
           await checkModel();
           const label = { zh: "中文", en: "英文", fr: "法语", auto: "自动检测" }[speechLanguage] || speechLanguage;
           toast(`已切换${label}识别`);
@@ -1194,13 +1322,41 @@ function registerFontFace(font) {
           toast(error?.message || "读取剪贴板失败");
         }
       }
+      async function editTextClipboard(target, code) {
+        const before=target.value,start=target.selectionStart,end=target.selectionEnd;
+        if(code==='KeyC'||code==='KeyX'){
+          if(start===end)return;
+          await nativeCall('writeClipboard',before.slice(start,end));
+          if(code==='KeyC')return;
+        }
+        if(target.readOnly||target.disabled)return;
+        const text=code==='KeyX'?'':String(unwrap(await window.native.readClipboard())??'');
+        if(!target.isConnected||target.value!==before||target.selectionStart!==start||target.selectionEnd!==end)return toast('输入内容已变化，请重新粘贴');
+        target.setRangeText(text,start,end,'end');
+        target.dispatchEvent(new Event('input',{bubbles:true}));
+      }
       function handleEditorShortcut(e) {
-        if (globalThis.mediaOperationBusy) { e.preventDefault(); return; }
+        if (/Mac/.test(navigator.platform) && e.metaKey && e.code === "KeyQ") {
+          e.preventDefault();e.stopImmediatePropagation();
+          window.chrome?.webview?.postMessage({type:"quitApplication"});
+          return;
+        }
         if (!state.editorActive) return;
         const target = e.target || document.activeElement;
         const textEditing = isTypingField(target);
-        const command = e.metaKey || e.ctrlKey;
+        const command = /Mac/.test(navigator.platform) ? e.metaKey : e.ctrlKey;
         const code = e.code || "";
+        if (/Mac/.test(navigator.platform) && command && textEditing && ['KeyC','KeyV','KeyX'].includes(code) &&
+            target.type!=='password' && typeof target.selectionStart==='number' && typeof target.setRangeText==='function') {
+          e.preventDefault();e.stopImmediatePropagation();
+          void editTextClipboard(target,code).catch(error=>toast(error.message));return;
+        }
+        if (globalThis.mediaOperationBusy) {
+          // Native text editing and copying remain available while media is
+          // being analysed. Only conflicting editor commands are blocked.
+          if (textEditing || (command && code === "KeyC")) return;
+          e.preventDefault(); return;
+        }
         const selection = window.getSelection?.();
         const textModuleRoots = [$("side-subtitle"), $("autoTranscriptList"), $("captionInspectorList")].filter(Boolean);
         const elementFromNode = (node) => node?.nodeType === 1 ? node : node?.parentElement;
@@ -1221,7 +1377,11 @@ function registerFontFace(font) {
               .find((row) => row && selectedModuleRoot?.contains(row)) || null
           : null;
         const captionRow = (targetModuleRoot?.contains(targetCaptionRow) && targetCaptionRow) || selectedCaptionRow;
-        if (command && code === "KeyC" && moduleRoot) return;
+        if (command && code === "KeyC" && moduleRoot) {
+          const text=selection?.toString();
+          if(text){e.preventDefault();e.stopImmediatePropagation();void nativeCall('writeClipboard',text).catch(error=>toast(error.message));}
+          return;
+        }
         if (command && code === "KeyV" && moduleRoot && !textEditing) {
           if (captionRow) {
             e.preventDefault();
@@ -1408,7 +1568,7 @@ function registerFontFace(font) {
           else addTimelineMarker();
           return;
         }
-        if (textEditing) return;
+        if (textEditing || command) return;
         if (code === "Comma" && !e.shiftKey && !command) {
           e.preventDefault();
           nudgeSelectedClips(-frameDuration());
@@ -1499,6 +1659,16 @@ function registerFontFace(font) {
         true,
       );
       let dragDepth = 0;
+      let dropCleanupTimer = null;
+      function refreshDropCleanup() {
+        clearTimeout(dropCleanupTimer);
+        dropCleanupTimer = setTimeout(clearDropUi, 1400);
+      }
+      window.addEventListener("dragend", () => clearDropUi(), true);
+      window.addEventListener("mouseup", () => clearDropUi(), true);
+      window.addEventListener("blur", () => clearDropUi());
+      document.addEventListener("visibilitychange", () => { if(document.hidden) clearDropUi(); });
+      window.addEventListener("keydown", event => { if(event.key === "Escape") clearDropUi(); }, true);
       let latestExternalDropIntent = {
         target: "media",
         time: 0,
@@ -1520,6 +1690,8 @@ function registerFontFace(font) {
         );
       }
       function clearDropUi() {
+        clearTimeout(dropCleanupTimer);
+        dropCleanupTimer = null;
         dragDepth = 0;
         hideSnapGuide();
         $("dropVeil").classList.remove("on");
@@ -1589,7 +1761,7 @@ function registerFontFace(font) {
                 ? { path: raw, target: "media", time: state.currentTime }
                 : raw || {},
             item =
-              supplied.source === "native" &&
+              supplied.source === "native" && !supplied.explicitDropLocation &&
               Date.now() - latestExternalDropIntent.updatedAt < 5000
                 ? { ...supplied, ...latestExternalDropIntent }
                 : supplied,
@@ -1651,6 +1823,9 @@ function registerFontFace(font) {
         for (const file of files) {
           const name = file.name || "asset";
           recentBrowserDrops.set(name.toLowerCase(), Date.now());
+          const bytes = await file.arrayBuffer();
+          if (!bytes.byteLength || bytes.byteLength !== file.size)
+            throw new Error("素材读取不完整，请用“导入素材”按钮选择原文件：" + name);
           const response = await fetch(
             `${endpoint}?name=${encodeURIComponent(name)}`,
             {
@@ -1658,7 +1833,7 @@ function registerFontFace(font) {
               headers: {
                 "Content-Type": file.type || "application/octet-stream",
               },
-              body: file,
+              body: bytes,
             },
           );
           if (!response.ok) throw new Error(`无法读取拖入的素材：${name}`);
@@ -1682,6 +1857,7 @@ function registerFontFace(font) {
           const intent = dropLocation(event);
           sendDropIntent(intent);
           showDropUi(intent);
+          refreshDropCleanup();
         },
         true,
       );
@@ -1695,6 +1871,7 @@ function registerFontFace(font) {
           const intent = dropLocation(event);
           sendDropIntent(intent);
           showDropUi(intent);
+          refreshDropCleanup();
         },
         true,
       );
@@ -1802,6 +1979,49 @@ function registerFontFace(font) {
         }
         setTimeout(pollDrops, 250);
       }
+      window.__clipAssistantStartLibraryDrag = (event,id) => {
+        if(event.button !== 0 || event.target.closest("[data-delete-library]"))return;
+        event.preventDefault();
+        const startX=event.clientX,startY=event.clientY;
+        let moved=false;
+        const cleanup=()=>{
+          document.removeEventListener("pointermove",move,true);
+          document.removeEventListener("pointerup",up,true);
+          document.removeEventListener("pointercancel",cancel,true);
+          document.removeEventListener("keydown",cancelKey,true);
+          window.removeEventListener("blur",cancel);
+          clearDropUi();
+        };
+        const cancel=()=>cleanup();
+        const cancelKey=e=>{if(e.key==="Escape"){e.preventDefault();cleanup();}};
+        const move=e=>{
+          if(Math.hypot(e.clientX-startX,e.clientY-startY)<5 && !moved)return;
+          moved=true;
+          const target=document.elementFromPoint(e.clientX,e.clientY);
+          showDropUi(dropLocation({target,clientX:e.clientX,clientY:e.clientY,dataTransfer:{types:[],files:[]}}));
+        };
+        const up=e=>{
+          const target=document.elementFromPoint(e.clientX,e.clientY);
+          const intent=dropLocation({target,clientX:e.clientX,clientY:e.clientY,dataTransfer:{types:[],files:[]}});
+          cleanup();
+          if(moved && intent.target!=="media")
+            void placeLibraryAsset(id,intent.target,intent.time,intent.trackId,intent.spliceRegionId,intent.editMode).catch(error=>toast(error.message));
+        };
+        document.addEventListener("pointermove",move,true);
+        document.addEventListener("pointerup",up,true);
+        document.addEventListener("pointercancel",cancel,true);
+        document.addEventListener("keydown",cancelKey,true);
+        window.addEventListener("blur",cancel);
+      };
+      window.__clipAssistantNativeDrop = async ({paths,x,y}) => {
+        clearDropUi();
+        if (!state.editorActive) { toast("请先打开一个工程"); return; }
+        const target = document.elementFromPoint(x,y);
+        const intent = dropLocation({target,clientX:x,clientY:y,dataTransfer:{types:[],files:[]}});
+        try {
+          await processDroppedItems(paths.map(path=>({...intent,path,source:"native",explicitDropLocation:true})));
+        } catch(error) { toast(error.message); }
+      };
       window.__clipAssistantProcessDrops = processDroppedItems;
       window.__clipAssistantUploadFiles = uploadBrowserFiles;
       window.addEventListener("focus", () => {
@@ -1810,6 +2030,7 @@ function registerFontFace(font) {
       $("scriptText").addEventListener("input", queueAutosave);
       $("manuscriptLanguage")?.addEventListener("change", () => {
         state.manuscriptLanguage = $("manuscriptLanguage").value || "";
+        renderSpeechLanguageOptions(state.manuscriptLanguage);
         queueAutosave();
       });
       renderPresets();
@@ -1839,3 +2060,12 @@ function registerFontFace(font) {
         })
         .catch((error) => showFatal(error.message));
     
+
+      for (const [id, action, mac, windows] of [
+        ['splitClip', '在播放头切割当前片段', '⌘B', 'Ctrl+B'],
+        ['undo', '撤销', '⌘Z', 'Ctrl+Z'],
+        ['redo', '重做', '⇧⌘Z', 'Ctrl+Shift+Z'],
+      ]) {
+        const button = $(id);
+        if (button) button.title = `${action}（${/Mac/.test(navigator.platform) ? mac : windows}）`;
+      }

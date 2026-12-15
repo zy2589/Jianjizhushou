@@ -13,7 +13,7 @@
           } catch {}
         }
       })();
-      // Reference screenshot: ~15.6% library / 69% preview / 15.1% inspector.
+      // A compact shared sidebar/track boundary; explicit drags can widen it.
       // Saved project media geometry is independent of this workspace-only layout.
       function defaultStartupLayout() {
         return { preset: "reference-2769", resized: {} };
@@ -28,7 +28,8 @@
         const sideMin = Math.min(240, w * 0.25);
         const inspectorMin = Math.min(320, w * 0.32);
         const previewMin = Math.min(330, w * 0.35);
-        const side = Math.round(bound(desired("side", w * 310 / 1982),
+        const sideFallback = manual.trackLabel && !manual.side ? Number(layout.trackLabel) || 275 : 275;
+        const side = Math.round(bound(desired("side", sideFallback),
           sideMin, Math.max(sideMin, w - inspectorMin - previewMin - 10)));
         const inspector = Math.round(bound(desired("inspector", w * 360 / 1982),
           inspectorMin, Math.max(inspectorMin, w - side - previewMin - 10)));
@@ -39,6 +40,6 @@
         return {
           side, inspector,
           timeline: Math.round(bound(desired("timeline", availableHeight * 367 / 1082), timelineMin, timelineMax)),
-          trackLabel: Math.round(bound(desired("trackLabel", w * 275 / 1982), 275, Math.max(275, Math.min(400, w * 0.32)))),
+          trackLabel: side,
         };
       }

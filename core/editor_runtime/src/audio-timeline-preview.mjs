@@ -1,3 +1,4 @@
+import {recordGeneratedCache} from './generated-cache-index.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -18,6 +19,7 @@ export async function prepareAudioTimeline(config) {
   const directory = path.join(supportRoot(), 'previews', 'timeline-audio');
   await fs.promises.mkdir(directory, {recursive:true});
   const destination = path.join(directory, `${signature}.flac`);
+  recordGeneratedCache(supportRoot(),destination,paths);
   if (fs.existsSync(destination)) return {path:destination, signature};
   if (pending.has(signature)) return pending.get(signature);
   const task = (async () => {

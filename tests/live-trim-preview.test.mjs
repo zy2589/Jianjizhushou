@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const source=fs.readFileSync(new URL('../core/editor_runtime/src/ui/scripts/25a-live-trim-preview.js',import.meta.url),'utf8');
+test('live trim coalesces seeking, ignores hidden monitors and keeps the latest target',()=>{
+ const context=vm.createContext({document:{addEventListener(){}},window:{addEventListener(){}}});
+ vm.runInContext(source,context);
+ let on=true,seeks=[];
+ const video={dataset:{target:'2'},readyState:2,seeking:true,style:{visibility:'visible'},get currentTime(){return 1;},set currentTime(value){seeks.push(value);}};
+ context.panel={classList:{contains(){return on;}}};context.video=video;
+ vm.runInContext('liveTrimPanel=panel;seekLiveTrimMonitor(video)',context);
+ assert.deepEqual(seeks,[]);
+ video.dataset.target='7';video.seeking=false;
+ vm.runInContext('seekLiveTrimMonitor(video)',context);
+ assert.deepEqual(seeks,[7]);
+ assert.equal(video.style.visibility,'visible','keep the decoded frame visible during the next seek');
+ on=false;video.dataset.target='9';vm.runInContext('seekLiveTrimMonitor(video)',context);
+ assert.deepEqual(seeks,[7]);
+});

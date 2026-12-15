@@ -60,9 +60,10 @@ def _copy_font(size):
     return ImageFont.truetype(str(path),size)
 
 
-def _wrap_title(title, max_width, max_height, max_lines=3):
+def _wrap_title(title, max_width, max_height, max_lines=3, language='auto'):
     from local_design import balanced_lines
-    words = str(title or "").split()
+    from title_text import clean_title_text
+    words = clean_title_text(title,language).split()
     if not words:
         return [], 0
     # Keep short titles on one line. For longer titles, prefer two balanced
@@ -150,7 +151,7 @@ def render_template_2(phone, title=None, preview_size=None, settings=None, show_
     canvas=Image.new("RGBA",(1080,1920),(0,0,0,0))
     # Fit title to a maximum safe area first, then size its frame to the actual
     # rendered text bounds. The promotion gets its own independently measured frame.
-    title_lines,title_size=_wrap_title(title,850,330,max_lines=3)
+    title_lines,title_size=_wrap_title(title,850,330,max_lines=3,language=settings.get('template_language','auto'))
     title_face=_font(title_size) if title_lines else None
     title_heights=([title_face.getbbox(line)[3]-title_face.getbbox(line)[1]
                     for line in title_lines] if title_lines else [])

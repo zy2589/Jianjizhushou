@@ -1,3 +1,5 @@
+import {preferManuscriptHomophones} from '../manuscript-homophones.mjs';
+import {languageCaptionPlan} from "./language-specific.mjs";
 import {surplusTakeIssues} from './repeated-takes.mjs';
 import {captionTextDiffers,captionReviewDiffers,captionInflectionEquivalent,captionComparisonKey,correctContractionCaptionWords} from '../caption-comparison.mjs';
 import {correctNumericCaptionWords} from '../numeric-caption-correction.mjs';
@@ -6,6 +8,7 @@ import {correctHarmlessCaptionWords} from '../harmless-caption-correction.mjs';
 // One policy for CC, manuscript matching and batch editing. Review annotations
 // never remove spoken captions or manufacture audio for missing manuscript words.
 export function pendingCaptionPlan(aligned = {}) {
+  if (aligned.alignmentProfile === "language-specific") return preferManuscriptHomophones(languageCaptionPlan(aligned),aligned.language);
   const operations=aligned.operations || [];
   const sentences=[];let sentence=[];
   for(const op of operations.filter(op=>op.spoken&&!op.spoken.recoveredFromManuscript)){
@@ -84,5 +87,5 @@ export function pendingCaptionPlan(aligned = {}) {
   const ignored = new Set(issues.filter(i=>i.type==='mismatch' && !captionReviewDiffers(i.spokenText,i.expectedText)).map(i=>i.id));
   for (const word of numeric.words) if (ignored.has(word.issueId)) Object.assign(word,{issueId:'',issueType:'',action:''});
   const unresolved = new Set(numeric.words.filter(w=>w.issueId).map(w=>w.issueId));
-  return {words:numeric.words,issues:issues.filter(i=>!ignored.has(i.id) && (![...numeric.resolvedIssueIds,...contractions.resolvedIssueIds,...mild.resolvedIssueIds].includes(i.id)||unresolved.has(i.id))),pending:[]};
+  return preferManuscriptHomophones({words:numeric.words,issues:issues.filter(i=>!ignored.has(i.id) && (![...numeric.resolvedIssueIds,...contractions.resolvedIssueIds,...mild.resolvedIssueIds].includes(i.id)||unresolved.has(i.id))),pending:[]},aligned.language || 'en');
 }

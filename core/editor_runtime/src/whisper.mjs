@@ -1,3 +1,8 @@
+import {verifySpokenVariants} from './spoken-variant-verification.mjs';
+import {HAITIAN_WHISPER_MODEL} from './haitian-model-policy.mjs';
+import {projectSpeechSettings as speechSettingsForProject} from "./project-speech-policy.mjs";
+import {retakeWindows,placeRetakeChunk} from './retake-chunks.mjs';
+import {reviewWhisperAudio} from "./whisper-audio-review.mjs";
 import {transcriptCacheKey,readTranscriptCache,writeTranscriptCache} from './transcript-cache.mjs';
 import {normalizeBibleVersionSegments} from './bible-version-casing.mjs';
 import {refineSentenceTimings} from './alignment/word-timing.mjs';
@@ -8,6 +13,8 @@ import { readProtectedSecret, writeProtectedSecret } from './secret-store.mjs';
 import { seedUserPreference } from './user-seeds.mjs';
 import { pendingCaptionPlan } from './alignment/pending.mjs';
 import fs from "node:fs";
+import {preferredWhisperModel, bundledWhisperDirectory} from './whisper-model-policy.mjs';
+import {mediaTaskScheduler} from './media-task-scheduler.mjs';
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
@@ -39,6 +46,8 @@ import {
   geminiTranscriptionReady,
   antigravityReviewReady,
   reviewReady,
+  loadReviewSettings,
+  noteReviewTransport,
 } from "./ai-settings.mjs";
 import {
   applyJudgeDecisions,
@@ -55,6 +64,8 @@ const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const downloads = new Map();
 const analyses = new Map();
 const autoCaptionAnalyses = new Map();
+export function hasActiveSpeechWork(){return [...analyses.values(),...autoCaptionAnalyses.values()].some(job=>!['completed','failed','cancelled'].includes(job.state));}
+
 // Rebatch tiny decoded audio frames before FLAC encoding. Some source streams
 // can otherwise hand FFmpeg frames smaller than the FLAC encoder's minimum.
 const FLAC_SPEECH_FRAME_FILTER = "asetnsamples=n=1024:p=1";
@@ -81,12 +92,33 @@ function logSpeechFailure(job,stage,error,details={}){
   logSpeechJob(job,'failed',{stage:String(stage||'transcription'),reason,
     errorName:String(error?.name||''),errorCode:String(error?.code??error?.status??''),...details});
 }
-function transcriptCacheSettings(languageOverride = ""){const settings=loadSpeechSettings();return {...settings,pipelineVersion:'vad-silero-recall-6-quickcut-dense-audio',speechLanguage:languageOverride||settings.speechLanguage,geminiSpeechModel:settings.engine==='gemini'?GEMINI_SPEECH_MODEL:'',deepgramChunkSeconds:settings.engine==='deepgram'?DEEPGRAM_CHUNK_SECONDS:undefined,assemblyAiSpeechModels:settings.engine==='assemblyai'?ASSEMBLYAI_SPEECH_MODELS:undefined};}
+function transcriptCacheSettings(languageOverride = "",settings=loadSpeechSettings(),{preserveRetakes=false}={}) {
+  const localPipeline=settings.localModel===HAITIAN_WHISPER_MODEL.id ? 'haitian-context-20s-bounded-1' : 'local-natural-pauses-1';
+  return {...settings,pipelineVersion:(settings.engine==='local'?localPipeline:'vad-original-time-7')+
+    ((languageOverride||settings.speechLanguage)!=='en'?'-language-rules-1':'')+
+    (preserveRetakes?'-preserve-retakes-2':''),speechLanguage:languageOverride||settings.speechLanguage,
+    geminiSpeechModel:settings.engine==='gemini'?GEMINI_SPEECH_MODEL:'',deepgramChunkSeconds:settings.engine==='deepgram'?DEEPGRAM_CHUNK_SECONDS:undefined,
+    assemblyAiSpeechModels:settings.engine==='assemblyai'?ASSEMBLYAI_SPEECH_MODELS:undefined};
+}
+
 export { finalizeScriptAnalysis, finalizeAutoCaptionAnalysis };
 const HF_WHISPER =
   "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 
 export const LOCAL_WHISPER_MODELS = [
+  HAITIAN_WHISPER_MODEL,
+  {
+    id: "tiny",
+    file: "ggml-tiny.bin",
+    label: "Tiny 多语言（快速草稿）",
+    hint: "约 75MB，适合离线试听写，重要字幕请复核。",
+    sizeLabel: "约 75MB",
+    minBytes: 75_000_000,
+    language: "en",
+    englishOnly: false,
+    dtwPreset: "Tiny",
+    recommended: false,
+  },
   {
     id: "small-en",
     file: "ggml-small.en.bin",
@@ -114,26 +146,26 @@ export const LOCAL_WHISPER_MODELS = [
   {
     id: "turbo-q5",
     file: "ggml-large-v3-turbo-q5_0.bin",
-    label: "Large v3 Turbo Q5（推荐）",
-    hint: "约 550MB。快，质量和 Large v3 接近，口播对齐默认用这个。",
+    label: "Large v3 Turbo Q5（快速）",
+    hint: "约 550MB，多语言。速度优先，支持英语和法语。",
     sizeLabel: "约 550MB",
     minBytes: 400_000_000,
     language: "en",
     englishOnly: false,
     dtwPreset: "LargeV3",
-    recommended: true,
+    recommended: preferredWhisperModel() === 'turbo-q5',
   },
   {
     id: "large-v3-q5",
     file: "ggml-large-v3-q5_0.bin",
-    label: "Large v3 Q5（最高质量）",
-    hint: "约 1.0GB，完整 Large v3。词更准，速度慢一截。",
+    label: "Large v3 Q5（质量优先）",
+    hint: "约 1.0GB，完整多语言 Large v3。24GB 及以上内存的 Mac 默认选用，仍需核对识别结果。",
     sizeLabel: "约 1.0GB",
     minBytes: 800_000_000,
     language: "en",
     englishOnly: false,
     dtwPreset: "LargeV3",
-    recommended: false,
+    recommended: preferredWhisperModel() === 'large-v3-q5',
   },
 ];
 
@@ -271,7 +303,7 @@ function resolveSpeechLanguage(script, configuredLanguage, manuscriptLanguage = 
   return selected ? normalizeSpeechLanguage(selected) : speechLanguageForManuscript(script, configuredLanguage);
 }
 
-const DEFAULT_LOCAL_WHISPER = "turbo-q5";
+const DEFAULT_LOCAL_WHISPER = preferredWhisperModel();
 
 export function normalizeLocalWhisperModel(value) {
   if (LOCAL_WHISPER_MODELS.some((item) => item.id === value)) return value;
@@ -285,8 +317,14 @@ export function localWhisperSpec(id = "") {
   return LOCAL_WHISPER_MODELS.find((item) => item.id === normalized);
 }
 
+function bundledWhisperDir() {
+  return bundledWhisperDirectory();
+}
+
 export function modelPath(id = "") {
   const spec = localWhisperSpec(id || loadSpeechSettings().localModel);
+  const bundled = path.join(bundledWhisperDir(), spec.file);
+  if (modelFileComplete(bundled, spec.minBytes)) return bundled;
   return path.join(supportRoot(), "models", spec.file);
 }
 
@@ -365,7 +403,7 @@ function modelHeaderValid(file) {
   } finally {
     fs.closeSync(handle);
   }
-  return !header.toString("utf8").trimStart().startsWith("<");
+  return header.toString("ascii", 0, 4) === "lmgg";
 }
 
 function modelFileComplete(file, minBytes = 400_000_000) {
@@ -554,11 +592,11 @@ export function localModelInstalled(id = "") {
 }
 
 export function listLocalWhisperModels() {
-  return LOCAL_WHISPER_MODELS.map((item) => ({
+  return LOCAL_WHISPER_MODELS.filter(item=>!item.bundledOnly || localModelInstalled(item.id)).map((item) => ({
     ...item,
-    url: `${HF_WHISPER}/${item.file}`,
+    url: item.bundledOnly ? "" : `${HF_WHISPER}/${item.file}`,
     installed: modelFileComplete(
-      path.join(supportRoot(), "models", item.file),
+      modelPath(item.id),
       item.minBytes,
     ),
   }));
@@ -572,13 +610,14 @@ function speechSettingsPath() {
   return file;
 }
 
-export function loadSpeechSettings() {
+export function loadSpeechSettings(override = null) {
   let stored = {};
   try {
     stored = JSON.parse(fs.readFileSync(speechSettingsPath(), "utf8"));
   } catch {
     stored = {};
   }
+  if (override && typeof override === 'object') stored = {...stored,...override};
   return {
     engine: normalizeSpeechEngine(stored.engine),
     localModel: normalizeLocalWhisperModel(stored.localModel),
@@ -634,12 +673,11 @@ export function speechStatus() {
   };
 }
 
-export function canTranscribe() {
-  const settings = loadSpeechSettings();
+export function canTranscribe(settings = loadSpeechSettings()) {
   if (settings.engine === "gemini") return geminiTranscriptionReady();
   if (settings.engine === "deepgram") return Boolean(getDeepgramApiKey());
   if (settings.engine === "assemblyai") return Boolean(getAssemblyAIApiKey());
-  if (settings.engine === "local") return localModelInstalled();
+  if (settings.engine === "local") return localModelInstalled(settings.localModel);
   return Boolean(getGroqApiKey());
 }
 
@@ -649,6 +687,7 @@ function assertSpeechModelSupportsLanguage(engine, language, modelId = "") {
   }
   if (engine !== "local") return;
   const spec = localWhisperSpec(modelId || loadSpeechSettings().localModel);
+  if (spec.haitianOnly && language !== "ht") throw new Error("当前模型是海地语专用模式，请选择海地语，或切回原有多语言 Whisper 模型。");
   if (spec.englishOnly && language !== "en") {
     throw new Error(`当前本地模型“${spec.label}”仅支持英语。请切换到多语言本地模型，或选择 Groq、Deepgram、AssemblyAI、Gemini 等听写服务后再匹配。`);
   }
@@ -715,6 +754,7 @@ export function modelStatus() {
 
 export function startModelDownload(input = {}) {
   const spec = localWhisperSpec(input.model || loadSpeechSettings().localModel);
+  if(spec.bundledOnly)throw new Error("海地语专用模型由对应 Mac 版本随附，请使用包含该模型的版本；原有 Whisper 下载不受影响。");
   for (const job of downloads.values())
     if (["starting", "downloading"].includes(job.state))
       return { jobId: job.id };
@@ -734,27 +774,33 @@ export function startModelDownload(input = {}) {
   (async () => {
     try {
       const destination = modelPath(spec.id);
-      fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
-      const partial = `${destination}.download`;
-      const existing = fs.existsSync(partial) ? fs.statSync(partial).size : 0;
-      if (modelFileComplete(partial, spec.minBytes)) {
-        fs.renameSync(partial, destination);
+      if (modelFileComplete(destination, spec.minBytes)) {
         job.state = "completed";
         job.progress = 1;
         return;
       }
+      fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
+      const partial = `${destination}.download`;
+      const existing = fs.existsSync(partial) ? fs.statSync(partial).size : 0;
       const response = await fetch(`${HF_WHISPER}/${spec.file}`, {
         redirect: "follow",
         signal: controller.signal,
         headers: existing ? { Range: `bytes=${existing}-` } : {},
       });
+      if (response.status === 416 && existing) {
+        fs.rmSync(partial, { force: true });
+        throw new Error("模型断点已失效，请重新下载。");
+      }
       if (!response.ok || !response.body)
         throw new Error(`模型下载失败（${response.status}）`);
       const resumed = existing > 0 && response.status === 206;
+      const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("content-range") || "");
+      if (response.status === 206 && (!range || Number(range[1]) !== existing))
+        throw new Error("模型续传位置错误，请重试。");
       const offset = resumed ? existing : 0;
       if (existing && !resumed) fs.rmSync(partial, { force: true });
       job.received = offset;
-      job.total = offset + Number(response.headers.get("content-length") || 0);
+      job.total = Number(range?.[3] || response.headers.get("content-length") || 0);
       job.state = "downloading";
       const source = Readable.fromWeb(response.body);
       source.on("data", (chunk) => {
@@ -768,7 +814,7 @@ export function startModelDownload(input = {}) {
           flags: resumed ? "a" : "w",
         }),
       );
-      if (fs.statSync(partial).size < spec.minBytes)
+      if ((job.total && job.received !== job.total) || fs.statSync(partial).size < spec.minBytes)
         throw new Error("下载的模型文件不完整，请重试。");
       if (!modelHeaderValid(partial)) {
         fs.rmSync(partial, { force: true });
@@ -864,12 +910,15 @@ export function whisperCliPath() {
   return (
     process.env.CLIPASSIST_WHISPER_CLI ||
     findWhisperCli(path.join(supportRoot(), "whisper-cli")) ||
+    findWhisperCli(bundledWhisperDir()) ||
     findWhisperCli(path.resolve(moduleDir, "../../../media/whisper-cli"))
   );
 }
 
 function canUseNapiWhisper() {
-  if (isWindows) return false;
+  // macOS uses the bundled, verified Metal CLI rather than a potentially
+  // transferred native Node addon with different decoding/timestamp behavior.
+  if (isWindows || process.platform === 'darwin') return false;
   try {
     import.meta.resolve("@napi-rs/whisper");
     return true;
@@ -881,6 +930,7 @@ function canUseNapiWhisper() {
 export async function ensureWhisperCli() {
   const existing = whisperCliPath();
   if (existing) return existing;
+  if (!isWindows) throw new Error("缺少本机 whisper-cli，请重新安装或设置 CLIPASSIST_WHISPER_CLI。");
   const directory = path.join(supportRoot(), "whisper-cli");
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const zipPath = path.join(directory, `whisper-bin-x64-${crypto.randomUUID()}.zip`);
@@ -1648,7 +1698,7 @@ export async function transcribeWithGroq(
   return { segments, fallbackText: texts.join(" ") };
 }
 
-function parseWhisperJson(filePath) {
+export function parseWhisperJson(filePath, limitDuration = Infinity) {
   if (!filePath || !fs.existsSync(filePath)) return [];
   let data = {};
   try {
@@ -1669,6 +1719,12 @@ function parseWhisperJson(filePath) {
       const end =
         Number(row.offsets?.to ?? (Number(row.end) || start + 0.04) * 1000) / 1000;
       if (!text || !Number.isFinite(start) || !Number.isFinite(end)) return null;
+      if (Number.isFinite(limitDuration)) {
+        // A decoded padding token after the audio ends is not an audible word.
+        // Do not collapse it onto the final video frame or stretch the timeline.
+        if(start<0 || start>=limitDuration || end<=start)return null;
+        return {text,start,end:Math.min(end,limitDuration),timebase:'seconds'};
+      }
       return { text, start, end: Math.max(start + 0.04, end) };
     })
     .filter(Boolean);
@@ -1870,13 +1926,22 @@ export function transcriptOnPlacedClips(segments, clips = []) {
 async function verifyAudioOmissions(job,segments,script,duration) {
   if(!job.inputPath || !fs.existsSync(job.inputPath))return segments;
   const localEngine=(job.engine||loadSpeechSettings().engine)==='local';
+  const verificationDeadline = Date.now() + 20000;
   const transcribe=async(start,length)=>{
     if(job.state==='cancelled')throw new Error('cancelled');
+    const remaining = verificationDeadline - Date.now();
+    if (remaining <= 0) {
+      job.verificationBudgetExceeded = true;
+      throw new Error("音频复核时间预算已用完");
+    }
     const directory=fs.mkdtempSync(path.join(supportRoot(),'verify-omission-'));
     const engine=job.engine||loadSpeechSettings().engine;
     const file=path.join(directory,engine==='local'?'context.wav':'context.flac');
     const controller=new AbortController();job.controller=controller;
-    const timer=setTimeout(()=>controller.abort(),engine==='assemblyai'?120000:30000);
+    const timer=setTimeout(()=>{
+      job.verificationBudgetExceeded = true;
+      controller.abort();
+    },Math.min(remaining,engine==='assemblyai'?120000:30000));
     try {
       await extractAudioSlice(job.inputPath,file,start,length);
       const options={duration:length,script,signal:controller.signal,language:job.speechLanguage||speechLanguage()};
@@ -1886,7 +1951,7 @@ async function verifyAudioOmissions(job,segments,script,duration) {
       else if(engine==='groq')result=await transcribeWithGroq(file,options);
       else if(engine==='gemini')result=await transcribeWithGemini(file,options);
       else {
-        const verifyJob={state:'transcribing',engine:'local',kind:'caption',captionLines:1};
+        const verifyJob={state:'transcribing',engine:'local',kind:'caption',captionLines:1,localModel:job.localModel};
         await new Promise((resolve,reject)=>{
           let settled=false;
           const poll=setInterval(()=>{if(controller.signal.aborted){verifyJob.child?.kill();clearInterval(poll);if(!settled){settled=true;reject(new Error('local verification timed out'));}}else if(['completed','failed'].includes(verifyJob.state)){clearInterval(poll);if(!settled){settled=true;verifyJob.state==='completed'?resolve():reject(new Error(verifyJob.error));}}},100);
@@ -1906,10 +1971,10 @@ async function verifyAudioOmissions(job,segments,script,duration) {
   // Reopening the 1.5 GB model for every sentence adds minutes to local jobs
   // while rarely changing those timestamps. Keep a small number of targeted
   // audio checks for possible omissions and repeated-word echoes instead.
-  if(!localEngine)segments=await refineSentenceTimings(segments,{duration,transcribe});
-  segments=await recoverUntranscribedGaps({segments,duration,transcribe,sourceClips:job.sourceClips,maxChecks:localEngine?2:24});
-  if(script)segments=await recoverAudioOmissions({segments,script,duration,transcribe,maxChecks:localEngine?2:12});
-  return verifyAdjacentAsrEchoes({segments,duration,transcribe,maxChecks:localEngine?2:12});
+  if(!localEngine)segments=await refineSentenceTimings(segments,{duration,transcribe,language:job.speechLanguage||speechLanguage()});
+  segments=await recoverUntranscribedGaps({segments,duration,transcribe,language:job.speechLanguage||speechLanguage(),sourceClips:job.sourceClips,maxChecks:localEngine?2:24});
+  if(script)segments=await recoverAudioOmissions({segments,script,duration,transcribe,language:job.speechLanguage||speechLanguage(),maxChecks:localEngine?2:12});
+  return verifyAdjacentAsrEchoes({segments,duration,transcribe,language:job.speechLanguage||speechLanguage(),maxChecks:localEngine?2:12});
 }
 
 function restoreCollapsedDeepgramChunkTimes(segments = [], duration = 0, vadMapping = []) {
@@ -2063,17 +2128,37 @@ export async function reviewScriptIssues(input = {}) {
   const issues = Array.isArray(input.issues) ? input.issues.map((issue) => ({ ...issue })) : [];
   if (!issues.length) throw new Error("请先匹配文案，再使用 AI 纠正。");
   const operations = Array.isArray(input.operations) ? input.operations : [];
-  const judged = await judgeAlignmentIssues({
-    script: input.script || "",
-    language: input.language || "auto",
-    issues,
-    operations,
-    mode,
-  });
+  let judged;
+  const reviewSettings=loadReviewSettings();
+  if(reviewSettings.provider==="whisper-local"){
+    const id=reviewSettings.model.replace(/^whisper-/,"");
+    const spec=localWhisperSpec(id);
+    assertSpeechModelSupportsLanguage("local", input.language || "auto", spec.id);
+    const started=Date.now();
+    judged=await mediaTaskScheduler.schedule(async()=>reviewWhisperAudio({issues,inputPath:input.inputPath,sourceClips:input.sourceClips||[],
+      duration:Number(input.sourceDuration)||Infinity,model:modelPath(spec.id),modelLabel:spec.label,
+      firstPassModel:spec.id==='large-v3-q5'&&localModelInstalled('turbo-q5')?modelPath('turbo-q5'):'',
+      cli:await ensureWhisperCli(),ffmpeg:mediaBinary("ffmpeg"),root:supportRoot(),
+      language:input.language||"auto"}));
+    for(const issue of issues){
+      const heard=judged.evidence.find(item=>item.id===String(issue.id));
+      if(heard){
+        issue.localWhisperText=heard.transcript;issue.localWhisperModel=spec.id;
+        issue.localWhisperActualModel=heard.model;
+        issue.aiDecision="unsure";issue.aiConfidence="low";issue.aiMode="whisper-audio";
+        issue.reason=judged.decisions.find(row=>row.id===String(issue.id))?.reason || issue.reason;
+        issue.aiReason=issue.reason;
+      }
+    }
+    noteReviewTransport({provider:"whisper-local",requestedModel:spec.id,usedModel:spec.id,fallback:false,ms:Date.now()-started});
+    judged.batches=[];
+  }else{
+    judged=await judgeAlignmentIssues({script:input.script||"",language:input.language||"auto",issues,operations,mode});
+  }
   const decisions = judged.decisions || judged;
   const aligned = { issues, operations };
   const language = String(input.language || "auto");
-  const summary = applyJudgeDecisions(aligned, decisions, mode, language);
+  const summary = reviewSettings.provider==="whisper-local" ? {keep:0,cut:0,missing:0,unsure:issues.length,mode} : applyJudgeDecisions(aligned, decisions, mode, language);
   const compare = buildReviewCompareRecord({
     mode,
     language,
@@ -2083,7 +2168,7 @@ export async function reviewScriptIssues(input = {}) {
     batches: judged.batches || [],
   });
   const logged = writeReviewCompareLog(compare);
-  const visibleIssues = pendingCaptionPlan({operations,issues:issues.filter(issue=>!issue.suppressReview)}).issues;
+  const visibleIssues = reviewSettings.provider==="whisper-local" ? issues.filter(issue=>!issue.suppressReview) : pendingCaptionPlan({operations,issues:issues.filter(issue=>!issue.suppressReview),...(language!=="en"&&language!=="auto"?{language,alignmentProfile:"language-specific"}:{})}).issues;
   const outputDuration = Math.max(
     0.04,
     Number(input.outputDuration || 0),
@@ -2094,7 +2179,7 @@ export async function reviewScriptIssues(input = {}) {
     mode,
     issues: visibleIssues,
     reviewCaptions: buildReviewCaptions(visibleIssues, [], outputDuration),
-    judgeSummary: { ...summary, logPath: logged.latest },
+    judgeSummary: { ...summary, logPath: logged.latest, localWhisper:reviewSettings.provider==="whisper-local", processed:judged.processed, total:judged.total,refined:judged.refined||0,cacheHits:judged.cacheHits||0 },
     reviewLogPath: logged.latest,
     polishPlan,
     polishSummary: formatGlobalPolishSummary(polishPlan, polishPlan.autoCut.length),
@@ -2143,7 +2228,8 @@ function watchTranscriptChild(job, child, { wavPath, duration, script, removals,
   child.on("close", (workerCode) => {
     job.child = null;
     if (job.state === "cancelled") return cleanup();
-    const jsonSegments = parseWhisperJson(jsonPath);
+    const strictTiming=localWhisperSpec(job.localModel).haitianOnly;
+    const jsonSegments = parseWhisperJson(jsonPath,strictTiming?duration:Infinity);
     if (jsonPath) {
       try {
         fs.unlinkSync(jsonPath);
@@ -2152,7 +2238,8 @@ function watchTranscriptChild(job, child, { wavPath, duration, script, removals,
       }
     }
     cleanup();
-    const merged = jsonSegments.length ? jsonSegments : segments;
+    const merged = strictTiming && jsonPath ? jsonSegments : jsonSegments.length ? jsonSegments : segments;
+    if(strictTiming && !merged.length){job.state="failed";job.error="海地语识别未返回音频范围内的有效词时间，请重试或切回原有 Whisper。";return;}
     if (workerCode !== 0 && !merged.length) {
       job.state = "failed";
       job.error = workerError.trim() || "本地语音识别失败。";
@@ -2162,7 +2249,7 @@ function watchTranscriptChild(job, child, { wavPath, duration, script, removals,
     void finalizeScriptAnalysis(
       job,
       merged,
-      fallbackText || merged.map((item) => item.text).join(" "),
+      strictTiming ? merged.map((item) => item.text).join(" ") : fallbackText || merged.map((item) => item.text).join(" "),
       duration,
       script,
       removals,
@@ -2175,6 +2262,38 @@ function watchTranscriptChild(job, child, { wavPath, duration, script, removals,
   });
 }
 
+async function transcribeLocalRetakes(job,context) {
+  const controller=new AbortController();job.controller=controller;
+  const cli=await ensureWhisperCli(),model=modelPath(job.localModel || loadSpeechSettings().localModel);
+  const spec=localWhisperSpec(job.localModel);
+  const windows=retakeWindows(Number(context.duration),spec.retakeSeconds||6,spec.retakeOverlap||1),segments=[];
+  async function execute(command,args){
+    return mediaTaskScheduler.schedule(registerControl=>new Promise((resolve,reject)=>{
+      const child=spawn(command,args,{stdio:['ignore','ignore','pipe']});job.child=child;let stderr='';
+      const timer=setTimeout(()=>child.kill(),60000);
+      registerControl({cancel:()=>child.kill()});
+      child.stderr.on('data',data=>{stderr=(stderr+data.toString()).slice(-1000);});
+      child.once('error',error=>{clearTimeout(timer);reject(error);});
+      child.once('close',code=>{clearTimeout(timer);job.child=null;code===0?resolve():reject(Error(stderr||'本地逐段识别失败'));});
+    }),{signal:controller.signal});
+  }
+  try{
+    for(let index=0;index<windows.length;index++){
+      if(job.state==='cancelled')return;
+      const window=windows[index],prefix=path.join(path.dirname(context.wavPath),'retake-'+index),wav=prefix+'.wav';
+      job.state='transcribing';job.progress=.07+.82*index/windows.length;
+      await execute(mediaBinary('ffmpeg'),['-y','-v','error','-ss',String(window.start),'-t',String(window.end-window.start),'-i',context.wavPath,'-ar','16000','-ac','1',wav]);
+      await execute(cli,['-m',model,'-f',wav,'-l',context.speechLanguage||job.speechLanguage||'auto','-t','4','-sow','-ml','1','-oj','-of',prefix]);
+      segments.push(...placeRetakeChunk(parseWhisperJson(prefix+'.json',spec.haitianOnly?window.end-window.start:Infinity),window,index));
+      for(const file of [wav,prefix+'.json'])try{fs.unlinkSync(file);}catch{}
+    }
+    if(job.state==='cancelled')return;
+    logSpeechJob(job,'retake-chunks-ready',{chunks:windows.length,words:segments.length});
+    await finalizeScriptAnalysis(job,segments,segments.map(s=>s.text).join(' '),context.duration,context.script,context.removals);
+  }catch(error){if(job.state!=='cancelled'){job.state='failed';job.error=error.message;logSpeechFailure(job,'retake-chunks',error);}}
+  finally{context.cleanup();if(job.controller===controller)job.controller=null;}
+}
+
 async function beginTranscription(job, context) {
   job.originalDuration = Number(context.duration) || 0;
   const vadController = new AbortController();
@@ -2183,7 +2302,9 @@ async function beginTranscription(job, context) {
   job.progress = 0.035;
   try {
     const directory = path.dirname(context.wavPath);
-    const vadResult = await prepareSpeechAudioWithVad({
+    // Keep natural pauses for whisper.cpp. Joining distant utterances can
+    // cause words on either side of the splice to share a timestamp.
+    const vadResult = job.engine === "local" ? { applied: false } : await prepareSpeechAudioWithVad({
       audioPath: context.wavPath,
       rawPath: path.join(directory, `${job.id}-vad.f32`),
       outputPath: path.join(directory, `${job.id}-speech.wav`),
@@ -2413,14 +2534,15 @@ async function beginTranscription(job, context) {
 }
 
 async function startLocalTranscription(job, context) {
-  if (!localModelInstalled()) {
+  if (!localModelInstalled(job.localModel)) {
     job.state = "failed";
     job.error = "还没有这个本地模型。请先下载后再匹配。";
     logSpeechFailure(job,"local-whisper-model",job.error);
     context.cleanup();
     return;
   }
-  const spec = localWhisperSpec(loadSpeechSettings().localModel);
+  if(job.preserveRetakes && process.platform==='darwin')return transcribeLocalRetakes(job,context);
+  const spec = localWhisperSpec(job.localModel || loadSpeechSettings().localModel);
   if (canUseNapiWhisper()) {
     watchTranscriptChild(
       job,
@@ -2453,31 +2575,27 @@ async function startLocalTranscription(job, context) {
       (context.speechLanguage || job.speechLanguage || speechLanguage()) === "auto" ? "auto" : (context.speechLanguage || job.speechLanguage || speechLanguage()),
       "-pp",
       "-t",
-      String(Math.max(2, Math.min(16, os.cpus()?.length || 4))),
+      String(Math.max(2, Math.min(process.platform === 'darwin' ? 4 : 16, os.cpus()?.length || 4))),
       "-sow",
       "-ml",
-      "24",
+      "1",
       "-oj",
       "-of",
       cliPaths.outputPrefix,
     ];
     const originalCleanup = context.cleanup;
-    watchTranscriptChild(
-      job,
-      spawn(cli, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true }),
-      {
-        ...context,
-        jsonPath,
-        cleanup: () => {
-          try {
-            originalCleanup();
-          } finally {
-            cliPaths.cleanup();
-          }
-        },
-      },
-    );
+    const controller=new AbortController();job.controller=controller;
+    job.state="queued";
+    await mediaTaskScheduler.schedule(registerControl=>new Promise((resolve,reject)=>{
+      job.state="transcribing";
+      const child=spawn(cli,args,{stdio:['ignore','pipe','pipe'],windowsHide:true});
+      registerControl({cancel:()=>child.kill()});
+      child.once('close',resolve);child.once('error',reject);
+      watchTranscriptChild(job,child,{...context,jsonPath,cleanup:()=>{try{originalCleanup();}finally{cliPaths.cleanup();}}});
+    }),{signal:controller.signal});
+    if(job.controller===controller)job.controller=null;
   } catch (error) {
+    if(job.state==='cancelled'){context.cleanup();cliPaths?.cleanup();job.controller=null;return;}
     try {
       context.cleanup();
     } finally {
@@ -2499,10 +2617,13 @@ export function startScriptAnalysis({
   sourceClips,
   alignmentOnly = false,
   forceRecognition = false,
+  preserveRetakes = false,
   scriptLanguage = "",
+  projectSettings = null,
 }) {
-  if (!canTranscribe()) {
-    const engine = loadSpeechSettings().engine;
+  const settings = loadSpeechSettings(projectSettings ? speechSettingsForProject(projectSettings) : null);
+  if (!canTranscribe(settings)) {
+    const engine = settings.engine;
     throw new Error(
       engine === "local"
         ? "请先下载当前选的本地 Whisper 模型。"
@@ -2518,7 +2639,6 @@ export function startScriptAnalysis({
   if (!String(script || "").trim()) throw new Error("请先粘贴正确文案。");
   const id = crypto.randomUUID();
   const tempDir = fs.mkdtempSync(path.join(supportRoot(), "analysis-"));
-  const settings = loadSpeechSettings();
   const effectiveSpeechLanguage = resolveSpeechLanguage(script, settings.speechLanguage, scriptLanguage);
   assertSpeechModelSupportsLanguage(settings.engine, effectiveSpeechLanguage, settings.localModel);
   const useLocal = settings.engine === "local";
@@ -2526,6 +2646,7 @@ export function startScriptAnalysis({
   const job = {
     id,
     kind: "script",
+    preserveRetakes:!!preserveRetakes,
     engine: settings.engine,
     state: "extracting",
     progress: 0.02,
@@ -2539,9 +2660,10 @@ export function startScriptAnalysis({
     inputPath,
     alignmentOnly,
     forceRecognition:Boolean(forceRecognition),
+    localModel:settings.localModel,
     manuscriptLanguage:String(scriptLanguage||''),
     speechLanguage: effectiveSpeechLanguage,
-    cacheKey:transcriptCacheKey(inputPath,transcriptCacheSettings(effectiveSpeechLanguage)),
+    cacheKey:transcriptCacheKey(inputPath,transcriptCacheSettings(effectiveSpeechLanguage,settings,{preserveRetakes})),
   };
   analyses.set(id, job);
   const cached=forceRecognition?null:readTranscriptCache(supportRoot(),job.cacheKey);
@@ -2723,14 +2845,15 @@ async function finalizeAutoCaptionAnalysis(job, segments, duration, captionLines
   let unique = normalizeTranscriptTimebase(segments, duration);
   unique = tightenTranscriptWordTimes(recoverIncompleteSegments(stitchTranscriptSegments(unique), fallbackText, duration));
   const primaryTranscript=unique.map(segment=>({...segment}));
-  if(job.cacheKey) {try{writeTranscriptCache(supportRoot(),job.cacheKey,primaryTranscript,fallbackText,job.asrModel||'');}catch{/* keep the first-pass transcript even if optional checks later fail */}}
+  if(job.cacheKey) {try{writeTranscriptCache(supportRoot(),job.cacheKey,primaryTranscript,fallbackText,job.asrModel||'',job.inputPath||'');}catch{/* keep the first-pass transcript even if optional checks later fail */}}
   let transcriptionWarning='';
   try {
-    unique = normalizeBibleVersionSegments(await verifyAudioOmissions(job,unique,job.proofread===false?'':script,duration));
+    unique = await verifyAudioOmissions(job,unique,job.proofread===false?'':script,duration);
+    if (job.speechLanguage === "en") unique = normalizeBibleVersionSegments(unique);
   } catch(error) {
     if(job.state==='cancelled')return;
     unique=primaryTranscript;
-    transcriptionWarning='音频复核未完成，已使用首次识别结果生成字幕。';
+    transcriptionWarning=job.verificationBudgetExceeded ? '额外音频复核达到20秒等待上限，已使用首次识别结果生成字幕，请检查待确认项。' : '音频复核未完成，已使用首次识别结果生成字幕。';
     logSpeechJob(job,'verification-fallback',{errorName:String(error?.name||'Error')});
   }
   if(unique.some(s=>s.asrEchoVerified))fallbackText=unique.map(s=>s.text).join(' ');
@@ -2744,13 +2867,13 @@ async function finalizeAutoCaptionAnalysis(job, segments, duration, captionLines
   logSpeechJob(job,'transcript-ready',{segmentCount:unique.length,...transcriptTimingSummary(unique),audioVerifiedWordCount:unique.filter(segment=>segment.audioVerified).length,
     confidenceWordCount:unique.filter(segment=>segment.confidence!=null&&Number.isFinite(Number(segment.confidence))).length,
     gapsOver12Seconds:transcriptGaps.length,longestGapSeconds:Math.round(Math.max(0,...transcriptGaps)*100)/100});
-  if(job.cacheKey) {try{writeTranscriptCache(supportRoot(),job.cacheKey,unique,fallbackText,job.asrModel||'');}catch{/* cache is optional */}}
+  if(job.cacheKey) {try{writeTranscriptCache(supportRoot(),job.cacheKey,unique,fallbackText,job.asrModel||'',job.inputPath||'');}catch{/* cache is optional */}}
   const sourceSegments=unique.map(segment=>({...segment}));
   const placed=Array.isArray(job.sourceClips)?job.sourceClips:null;
   const cutRanges=placed?[]:mergeRanges(job.requestRemovals || [],duration);
   const outputDuration=placed?Math.max(.04,...placed.map(clip=>Number(clip.end)||0)):Math.max(.04,mapSourceTime(Number(duration)||.04,cutRanges));
   unique=placed?transcriptOnPlacedClips(unique,placed):retainedTranscriptSegments(unique,cutRanges,duration);
-  unique = capitalizeTranscriptProperNouns(unique);
+  if (job.speechLanguage === "en") unique = capitalizeTranscriptProperNouns(unique);
   const recognizedWords = autoCaptionWords(unique);
   if (!recognizedWords.length) throw new Error(placed?'当前时间线没有保留可匹配的人声，请检查音频片段裁切范围。':'没有识别到清晰的人声。');
   const manuscript = String(script || "").trim();
@@ -2758,10 +2881,10 @@ async function finalizeAutoCaptionAnalysis(job, segments, duration, captionLines
   let aligned=null,plan=null,formatOnlyPlan=null;
   try {
     aligned = correctScript
-      ? alignScript({ segments: unique, script: correctScript, duration:outputDuration, recoverMissing: false })
+      ? alignScript({ segments: unique, script: correctScript, duration:outputDuration, recoverMissing: false, language:job.speechLanguage })
       : null;
     if(aligned && placed) {
-      const full=alignScript({segments:sourceSegments,script:correctScript,duration,recoverMissing:false});
+      const full=alignScript({segments:sourceSegments,script:correctScript,duration,recoverMissing:false,language:job.speechLanguage});
       const removedExpected=new Set(full.operations.filter(op=>op.spoken && op.expected && !placed.some(c=>op.spoken.start<c.sourceEnd && op.spoken.end>c.sourceStart)).map(op=>op.expected.scriptIndex));
       const removedIds=new Set(aligned.issues.filter(issue=>issue.type==='missing' && aligned.operations.filter(op=>op.issueId===issue.id && op.expected).length && aligned.operations.filter(op=>op.issueId===issue.id && op.expected).every(op=>removedExpected.has(op.expected.scriptIndex))).map(issue=>issue.id));
       aligned.issues=aligned.issues.filter(issue=>!removedIds.has(issue.id));
@@ -2776,7 +2899,7 @@ async function finalizeAutoCaptionAnalysis(job, segments, duration, captionLines
       cutUnmatchedWordCount:aligned.operations.filter(operation=>operation.spoken&&!operation.expected&&operation.action==='cut').length,
     });
     formatOnlyPlan = !aligned&&manuscript
-      ? pendingCaptionPlan(alignScript({segments:unique,script:manuscript,duration:outputDuration,recoverMissing:false}),{reviewUnmatched:false})
+      ? pendingCaptionPlan(alignScript({segments:unique,script:manuscript,duration:outputDuration,recoverMissing:false,language:job.speechLanguage}),{reviewUnmatched:false})
       : null;
   } catch(error) {
     if(job.state==='cancelled')return;
@@ -2784,13 +2907,33 @@ async function finalizeAutoCaptionAnalysis(job, segments, duration, captionLines
     transcriptionWarning=[transcriptionWarning,'文案对齐未完成，已使用首次识别文字生成字幕。'].filter(Boolean).join('；');
     logSpeechJob(job,'alignment-fallback',{errorName:String(error?.name||'Error')});
   }
+  if(plan && plan.issues.some(issue=>issue.type==='mismatch') && job.state!=='cancelled') {
+    const deadline=Date.now()+60000;
+    const modelIds=job.speechLanguage==='ht' ? ['ayira-ht-q8','large-v3-q5'] : ['turbo-q5','large-v3-q5'];
+    try {
+      job.variantReviewCli=await ensureWhisperCli();
+      plan=await verifySpokenVariants(plan,async issue=>{
+        const evidence=[];
+        for(const id of modelIds) {
+          if(Date.now()>=deadline || job.state==='cancelled')break;
+          const model=modelPath(id);if(!fs.existsSync(model))continue;
+          const reviewed=await mediaTaskScheduler.schedule(()=>reviewWhisperAudio({
+            issues:[issue],inputPath:job.inputPath,sourceClips:placed || [],duration,
+            model,modelLabel:id,cli:job.variantReviewCli,ffmpeg:mediaBinary('ffmpeg'),
+            root:supportRoot(),language:job.speechLanguage || 'auto',deadline,
+          }));
+          evidence.push(...reviewed.evidence);
+        }
+        return evidence;
+      },{language:job.speechLanguage || 'en'});
+      logSpeechJob(job,'spoken-variants-reviewed',{accepted:plan.audioVerifiedVariants.length,remainingMismatches:plan.issues.filter(i=>i.type==='mismatch').length});
+    } catch(error) { logSpeechJob(job,'spoken-variants-pending',{errorName:String(error?.name||'Error')}); }
+  }
   const formattedSpeech = !plan&&formatOnlyPlan
     ? applyManuscriptFormattingOnly(formatOnlyPlan.words,manuscript)
     : recognizedWords;
-  let words = capitalizeCaptionProperNouns(
-    normalizeScriptureReferences(plan ? plan.words : formattedSpeech,{rangeReference:manuscript}),
-    manuscript,
-  );
+  let words = plan ? plan.words : formattedSpeech;
+  if (job.speechLanguage === "en") words = capitalizeCaptionProperNouns(normalizeScriptureReferences(words,{rangeReference:manuscript}),manuscript);
   if(!words.length&&recognizedWords.length) {
     words=recognizedWords;
     transcriptionWarning=[transcriptionWarning,'字幕整理未完成，已保留首次识别文字。'].filter(Boolean).join('；');
@@ -2827,6 +2970,9 @@ async function finalizeAutoCaptionAnalysis(job, segments, duration, captionLines
   }
   if (job.state === "cancelled") return;
   const captions = buildCaptions(words, {
+    onBoundaryDiagnostics: report => console.info("CAPTION_BOUNDARIES "+JSON.stringify(report)),
+    script: manuscript,
+    language: job.speechLanguage || "en",
     maxWords: 10,
     maxChars: 34,
     maxLines: captionMatchLineLimit(captionLines),
@@ -2843,6 +2989,7 @@ async function finalizeAutoCaptionAnalysis(job, segments, duration, captionLines
     transcript: words.map((word) => word.display).join(" ").replace(/\s+([，。！？、；：,.!?;:])/gu, "$1"),
     recognizedTranscript: recognizedWords.map((word) => word.display).join(" ").replace(/\s+([，。！？、；：,.!?;:])/gu, "$1"),
     transcriptionWarning,
+    audioVerifiedVariants: plan?.audioVerifiedVariants || [],
     words,
     ...(aligned || {}),
     segments: unique,
@@ -2852,7 +2999,7 @@ async function finalizeAutoCaptionAnalysis(job, segments, duration, captionLines
     captions,
     outputDuration,
     engine: job.engine || "deepgram",
-    model: job.engine === 'groq' ? GROQ_STT_MODEL : job.engine === 'local' ? loadSpeechSettings().localModel : job.engine === 'gemini' ? (job.asrModel || GEMINI_SPEECH_MODEL) : DEEPGRAM_STT_MODEL,
+    model: job.engine === 'groq' ? GROQ_STT_MODEL : job.engine === 'local' ? job.localModel || loadSpeechSettings().localModel : job.engine === 'gemini' ? (job.asrModel || GEMINI_SPEECH_MODEL) : DEEPGRAM_STT_MODEL,
     scriptAssisted: Boolean(correctScript),
     aiPunctuationApplied,
     aiPunctuationWarning,
@@ -2869,12 +3016,12 @@ async function finalizeAutoCaptionAnalysis(job, segments, duration, captionLines
   logSpeechJob(job,"completed",{segmentCount:unique.length,wordCount:words.length,captionCount:captions.length,issueCount:plan?.issues.length||0});
 }
 
-export function startAutoCaptionAnalysis({ inputPath, duration, captionLines = 1, script = "", forcedAlignment = false, proofread = undefined, naturalPunctuation = false, sourceClips, alignmentOnly = false,forceRecognition = false,scriptLanguage = "" } = {}) {
-  if (!canTranscribe()) throw new Error("请先配置当前选择的听写引擎，与匹配文案使用相同设置。");
+export function startAutoCaptionAnalysis({ inputPath, duration, captionLines = 1, script = "", forcedAlignment = false, proofread = undefined, naturalPunctuation = false, sourceClips, alignmentOnly = false,forceRecognition = false,scriptLanguage = "",projectSettings = null } = {}) {
+  const settings = loadSpeechSettings(projectSettings ? speechSettingsForProject(projectSettings) : null);
+  if (!canTranscribe(settings)) throw new Error("请先配置当前选择的听写引擎，与匹配文案使用相同设置。");
   if (!inputPath) throw new Error("请先导入视频或音频。");
   const id = crypto.randomUUID();
   const tempDir = fs.mkdtempSync(path.join(supportRoot(), "auto-caption-"));
-  const settings = loadSpeechSettings();
   const effectiveSpeechLanguage = resolveSpeechLanguage(script, settings.speechLanguage, scriptLanguage);
   assertSpeechModelSupportsLanguage(settings.engine, effectiveSpeechLanguage, settings.localModel);
   const engine = settings.engine;
@@ -2883,9 +3030,10 @@ export function startAutoCaptionAnalysis({ inputPath, duration, captionLines = 1
     id,
     kind: 'caption', engine, captionLines, forcedAlignment, proofread, naturalPunctuation: !!naturalPunctuation, inputPath,sourceClips,alignmentOnly,
     forceRecognition:Boolean(forceRecognition),
+    localModel:settings.localModel,
     manuscriptLanguage:String(scriptLanguage||''),
     speechLanguage: effectiveSpeechLanguage,
-    cacheKey:transcriptCacheKey(inputPath,transcriptCacheSettings(effectiveSpeechLanguage)),
+    cacheKey:transcriptCacheKey(inputPath,transcriptCacheSettings(effectiveSpeechLanguage,settings)),
     state: "extracting",
     progress: 0.02,
     error: "",

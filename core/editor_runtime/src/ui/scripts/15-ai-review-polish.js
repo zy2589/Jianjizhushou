@@ -644,6 +644,8 @@ function polishSectionHtml(title, rows, emptyText) {
       }
       async function runGlobalPolish() {
         const button = $("globalPolish");
+        const originProject = state.projectId, originSession = currentProjectSessionRevision();
+        const sameProject = () => state.projectId === originProject && currentProjectSessionRevision() === originSession;
         try {
           if (button) {
             button.disabled = true;
@@ -653,6 +655,7 @@ function polishSectionHtml(title, rows, emptyText) {
           const hasMatch = (state.matchIssues || state.issues || []).length > 0;
           if (!hasCaptions || !hasMatch) {
             const matched = await matchScript();
+            if (!sameProject()) return;
             if (matched === false && !hasCaptions) return;
           }
           let plan = {
@@ -665,11 +668,13 @@ function polishSectionHtml(title, rows, emptyText) {
           let autoCut = 0;
           if ((state.matchIssues || state.issues || []).length) {
             const reviewed = await reviewScriptWithAi("natural", { quiet: true });
+            if (!sameProject()) return;
             if (!reviewed) return;
             plan = reviewed.plan || plan;
             autoCut = reviewed.autoCut || 0;
           }
           try {
+            const context = captureCaptionReviewContext();
             const polished = unwrap(
               await window.native.polishCaptions({
                 captions: state.captions || [],
@@ -677,6 +682,7 @@ function polishSectionHtml(title, rows, emptyText) {
                 issues: [...(state.issues || []), ...(state.matchIssues || [])],
               }),
             );
+            if (!context.isCurrent()) return;
             if (Array.isArray(polished.captions)) state.captions = polished.captions;
             plan.mergedSpoken = polished.mergedSpoken || [];
             plan.strippedNotes = polished.strippedNotes || [];
@@ -684,7 +690,9 @@ function polishSectionHtml(title, rows, emptyText) {
             plan.mergedSpoken = [];
             plan.strippedNotes = [];
           }
+          if (!sameProject()) return;
           try {
+            const context = captureCaptionReviewContext();
             const pause = unwrap(
               await window.native.pauseGapPlan({
                 captions: state.captions || [],
@@ -692,12 +700,14 @@ function polishSectionHtml(title, rows, emptyText) {
                 options: currentPauseCutOptions(),
               }),
             );
+            if (!context.isCurrent()) return;
             plan.pauseGaps = pause.gaps || [];
             plan.pauseSuggestCut = pause.suggestCut || 0;
             plan.pauseLocked = pause.locked || 0;
           } catch {
             plan.pauseGaps = [];
           }
+          if (!sameProject()) return;
           clampTracksToDuration();
           renderAll();
           if (!(state.captions || []).some((item) => String(item.text || "").trim()))
@@ -770,6 +780,18 @@ function polishSectionHtml(title, rows, emptyText) {
         toast(applied ? `已切 ${applied} 处勾选气口，后面字幕只前移不删` : "这些气口没法安全切除");
         return applied;
       }
+      function captureCaptionReviewContext() {
+        const projectId = state.projectId, session = currentProjectSessionRevision();
+        const signature = () => JSON.stringify({
+          video: state.video?.path, script: $("scriptText")?.value,
+          language: $("manuscriptLanguage")?.value || state.manuscriptLanguage,
+          captions: state.captions, issues: state.issues, matchIssues: state.matchIssues,
+          reviewCaptions: state.reviewCaptions, operations: state.alignmentOperations,
+          sources: manuscriptSourceClips(), duration: state.sourceDuration,
+        });
+        const initial = signature();
+        return {isCurrent: () => state.projectId === projectId && currentProjectSessionRevision() === session && signature() === initial};
+      }
       async function reviewScriptWithAi(mode, { quiet = false } = {}) {
         const sourceIssues = state.matchIssues?.length ? state.matchIssues : state.issues;
         if (!sourceIssues.length) {
@@ -779,6 +801,7 @@ function polishSectionHtml(title, rows, emptyText) {
         const strict = mode === "strict";
         const button = $(strict ? "aiReviewStrict" : "aiReviewNatural");
         const label = strict ? "严格对照" : "自然流畅";
+        const context = captureCaptionReviewContext();
         try {
           updateAiReviewButton();
           if (button) {
@@ -790,6 +813,9 @@ function polishSectionHtml(title, rows, emptyText) {
           const result = unwrap(
             await window.native.reviewScriptIssues({
               mode: strict ? "strict" : "natural",
+              inputPath: autoCaptionSourcePath(),
+              sourceDuration: state.sourceDuration,
+              sourceClips: manuscriptSourceClips(),
               language: $("manuscriptLanguage")?.value || state.manuscriptLanguage || "auto",
               script: $("scriptText").value,
               issues: sourceIssues.map((issue) => ({ ...issue })),
@@ -797,6 +823,10 @@ function polishSectionHtml(title, rows, emptyText) {
               outputDuration: state.alignmentDuration || state.sourceDuration || state.duration,
             }),
           );
+          if (!context.isCurrent()) {
+            if (!quiet) toast("工程或字幕已变化，本次复听结果未应用，请重新复听。");
+            return null;
+          }
           snapshot();
           const captionsBefore = state.captions;
           state.issues = result.issues || [];
@@ -816,6 +846,7 @@ function polishSectionHtml(title, rows, emptyText) {
           ).length;
           if (!quiet) {
             toast(
+              judged.localWhisper ? `本地 Whisper 复听完成：${judged.processed || 0}/${judged.total || 0} 条取得候选，${judged.refined||0} 条经完整模型复核，复用 ${judged.cacheHits||0} 条缓存。请试听核对。` :
               judged.error
                 ? `${label}失败：${judged.error}`
                 : strict
@@ -938,9 +969,13 @@ function polishSectionHtml(title, rows, emptyText) {
         // token (for example "of" in "Ninety percent of"), so they must not
         // narrow the replacement to that token alone.
         const replacementCandidates = hasWordScope ? scopedEntries : (linked.length ? linked : scopedEntries);
-        const selected = replacementCandidates.filter(e => !e.word.userKept && e.word.matchType !== 'edited')
+        let selected = replacementCandidates.filter(e => !e.word.userKept && e.word.matchType !== 'edited')
           .sort((a,b) => a.word.start-b.word.start);
         if (!selected.length) return null;
+        if(useExpected===true && selected.length===1){
+          const anchor=selected[0],range=anytimeCaptionRange(anchor.caption.words,anchor.index,text);
+          if(range)selected=anchor.caption.words.slice(range.start,range.end).map((word,index)=>({caption:anchor.caption,word,index:range.start+index}));
+        }
         // A split review retains the original issue's whole expectedText. Its
         // word references identify the manuscript belonging to this part.
         const partial = selected.length < entries.length || captions.some(c => (c.words || []).some(w => w.issueId === issueId &&
@@ -1075,12 +1110,13 @@ function polishSectionHtml(title, rows, emptyText) {
       async function manuallyEditReviewCaption(id) {
         const review = state.reviewCaptions.find(item => item.id === id);
         if (!review) return;
+        const context = captureCaptionReviewContext();
         const text = await openRenameProjectDialog(review.spokenText || review.text || '', {
           title: '修改字幕',
           label: '字幕内容（清空可移除多出的字幕字符，不删除音频）',
           maxLength: 2000,
         });
-        if (text !== null) replaceReviewCaption(id, 'manual', text);
+        if (context.isCurrent() && text !== null) replaceReviewCaption(id, 'manual', text);
       }
       function replaceReviewWithSpoken(id) {
         const review=state.reviewCaptions.find(item=>item.id===id||item.issueId===id);
@@ -1443,7 +1479,9 @@ function polishSectionHtml(title, rows, emptyText) {
         let review=state.reviewCaptions.find(item=>item.id===id||item.issueId===id);
         if(!review||review.type!=='mismatch')return false;
         if(isTrackLocked(review.captionTrackId||'caption')||isTrackLocked('review'))return toast('字幕或待处理轨道已锁定');
+        const context=captureCaptionReviewContext();
         const choice=await chooseMismatchResolution(review);
+        if(!context.isCurrent())return false;
         if(choice==='expected')return replaceReviewCaption(review.id,'expected');
         if(choice==='spoken')return replaceReviewCaption(review.id,'spoken');
         toast('未作替换，待处理提示仍保留');

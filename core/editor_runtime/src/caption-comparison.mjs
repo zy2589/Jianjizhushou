@@ -6,6 +6,7 @@ export function captionComparisonKey(value){
   .replace(/[\u200B-\u200D\uFEFF]/g,'').replace(/[‘’`]/g,"'").replace(/[“”]/g,'"')
   .replace(/(?<=\d),(?=\d{3}(?:\D|$))/g,'')
   .replace(/^[\s"'“”‘’([{]+|[\s"'“”‘’)\]},.!?;:，。！？；：]+$/gu,'')
+  .replace(/\bany\s+time\b/giu,'anytime')
   .replace(/\s+/gu,' ').trim();
 }
 export function captionContractionKey(value) {

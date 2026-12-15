@@ -1,3 +1,5 @@
+import {mergeManuscriptFragments} from "../manuscript-boundaries.mjs";
+import {alignLanguageScript} from "./language-specific.mjs";
 import { captionCardinalValue } from '../caption-comparison.mjs';
 import crypto from "node:crypto";
 import { normalizeScriptureReferences } from "../scripture-references.mjs";
@@ -8,7 +10,7 @@ import {
 } from "../text-layout.mjs";
 
 export const ATOMIC_WORD_PATTERN =
-  /(?:https?:\/\/|www\.)[^\s<>"“”]+[^\s<>"“”.,!?;:)]|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|[\$¥€£][+-]?\d+(?:,\d{3})*(?:\.\d+)?|(?<![\p{L}\p{N}])[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:%|kg|km|cm|mm|px|ms|m|s)\b|(?<![\p{L}\p{N}])[+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+)|(?<![\p{L}\p{N}])[+-]\d+|[A-Za-z]\.(?:[A-Za-z]\.)+|[\p{L}\p{N}]+(?:[’'][\p{L}\p{N}]+)*|[^\s\p{L}\p{N}]/gu;
+  /(?:https?:\/\/|www\.)[^\s<>"“”]+[^\s<>"“”.,!?;:)]|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|[\$¥€£][+-]?\d+(?:,\d{3})*(?:\.\d+)?|(?<![\p{L}\p{N}])[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:%|kg|km|cm|mm|px|ms|m|s)\b|(?<![\p{L}\p{N}])[+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+)|(?<![\p{L}\p{N}])[+-]\d+|[A-Za-z]\.(?:[A-Za-z]\.)+|(?<![\p{L}\p{N}])\d+,\d+\b|[\p{L}\p{N}]+(?:[’'][\p{L}\p{N}]+)*|[^\s\p{L}\p{N}]/gu;
 const wordPattern = ATOMIC_WORD_PATTERN;
 const numberWords = new Map(
   Object.entries({
@@ -290,7 +292,7 @@ function phonemeSimilarity(left, right) {
 const OPENING_PUNCT_PATTERN = /^["“‘「『《〈（【〔〖(\[{]$/u;
 const CLOSING_OR_PAUSE_PUNCT_PATTERN = /^["”’」』》〉）】〕〗)\]}。，、；：！？…—～.,!?:;-]$/u;
 
-export function displayWords(text) {
+export function displayWords(text, {language = "en"} = {}) {
   const output = [];
   let prefix = "";
   let inDoubleQuote = false;
@@ -303,7 +305,7 @@ export function displayWords(text) {
     const norm = normalizeWord(token);
     if (norm) {
       const item = { display: `${prefix}${token}`, norm };
-      const expansion = contractionParts(item);
+      const expansion = language === "en" ? contractionParts(item) : null;
       if (expansion) item.expansion = expansion;
       output.push(item);
       prefix = "";
@@ -362,7 +364,7 @@ export function displayWords(text) {
     const currentNumber = Number(current.norm);
     const nextNumber = Number(next?.norm);
     if (
-      [20, 30, 40, 50, 60, 70, 80, 90].includes(currentNumber) &&
+      language === "en" && [20, 30, 40, 50, 60, 70, 80, 90].includes(currentNumber) &&
       /[\p{L}\p{N}]$/u.test(current.display) &&
       nextNumber >= 1 &&
       nextNumber <= 9
@@ -382,7 +384,7 @@ export function displayWords(text) {
     const nextNum = Number(next?.norm);
     const afterNextNum = Number(afterNext?.norm);
     if (
-      currentNum >= 1 &&
+      language === "en" && currentNum >= 1 &&
       currentNum <= 9 &&
       next?.norm === "hundred" &&
       /[\p{L}\p{N}]$/u.test(current.display) && /[\p{L}\p{N}]$/u.test(next.display) &&
@@ -393,7 +395,7 @@ export function displayWords(text) {
       current.norm = String(currentNum * 100 + afterNextNum);
       index += 2;
     } else if (
-      currentNum >= 1 &&
+      language === "en" && currentNum >= 1 &&
       currentNum <= 9 &&
       nextNum >= 10 &&
       nextNum <= 99 &&
@@ -623,7 +625,7 @@ export function transcriptWords(segments, script = "") {
   // often split “John / chapter / three / verse / sixteen” into separate
   // segments; normalizing each segment alone leaves those tokens as false
   // omissions/additions and creates several review clips for one reference.
-  return collapseNumberPhrases(normalizeScriptureReferences(words, {rangeReference: script}));
+  return collapseNumberPhrases(normalizeScriptureReferences(mergeManuscriptFragments(words, script, {normalize:normalizeWord,preserveDisplay:true}), {rangeReference: script}));
 }
 
 function markStrictScriptWords(words = []) {
@@ -779,12 +781,22 @@ function splitSpokenWord(spoken, index, count = 2) {
   };
 }
 
+function expectedSpokenPairQuality(expected, first, second) {
+  const contraction=contractionPairQuality(contractionParts(expected),first,second);
+  if(contraction)return contraction;
+  if(expected?.norm!=='anytime'||first?.norm!=='any'||second?.norm!=='time')return null;
+  const gap=Number(second.start)-Number(first.end);
+  if(!Number.isFinite(gap)||gap<-.005||gap>.3||/[.!?,;:]$/u.test(String(first.display||'')))return null;
+  if(second.reviewGapBefore||first.reviewGapAfter)return null;
+  return 'match';
+}
+
 function takeContractionOperations(expected, spoken, expectedIndex, spokenIndex) {
   const expectedWord = expected[expectedIndex];
   const spokenWord = spoken[spokenIndex];
   const expectedParts = contractionParts(expectedWord);
   const spokenNext = spoken[spokenIndex + 1];
-  const expectedPair = contractionPairQuality(expectedParts, spokenWord, spokenNext);
+  const expectedPair = expectedSpokenPairQuality(expectedWord, spokenWord, spokenNext);
   if (expectedPair) {
     return {
       expectedDelta: 1,
@@ -879,8 +891,8 @@ function localAlignment(expected, spoken) {
       let best = Math.min(...choices);
       let step = choices.indexOf(best);
       if (j >= 2) {
-        const expectedPair = contractionPairQuality(
-          contractionParts(expected[i - 1]),
+        const expectedPair = expectedSpokenPairQuality(
+          expected[i - 1],
           spoken[j - 2],
           spoken[j - 1],
         );
@@ -916,8 +928,8 @@ function localAlignment(expected, spoken) {
   while (i || j) {
     const step = steps[i][j];
     if (i && j && step === 3 && j >= 2) {
-      const pair = contractionPairQuality(
-        contractionParts(expected[i - 1]),
+      const pair = expectedSpokenPairQuality(
+        expected[i - 1],
         spoken[j - 2],
         spoken[j - 1],
       ) || "match";
@@ -1710,7 +1722,8 @@ export function matchSpokenClockUnits(words, expected) {
   return output;
 }
 
-export function alignScript({ segments, script, duration = 0, recoverMissing = true }) {
+export function alignScript({ segments, script, duration = 0, recoverMissing = true, language = "en" }) {
+  if (language && language !== "en" && language !== "auto") return alignLanguageScript({segments,script,duration,language,tokenize:text=>displayWords(text,{language})});
   const expected = scriptWords(script);
   expected.forEach((word,index)=>{word.scriptIndex=index;});
   const spoken = matchSpokenClockUnits(transcriptWords(segments, script), expected);

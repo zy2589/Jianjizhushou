@@ -112,8 +112,7 @@ def _canonical_phone(text, region='US', country_code_hint=None):
 
 
 def format_phone(text):
-    clean=extract_phone_input(text,'US') or _fallback_phone_candidate(text)
-    return _canonical_phone(clean,'US',1)[0]
+    return format_phone_like('+1', text)
 
 
 def template_footer_with_phone(text, phone, previous_phone=''):
@@ -123,8 +122,10 @@ def template_footer_with_phone(text, phone, previous_phone=''):
     if not footer:raise ValueError('引流文案不能为空')
     if not re.fullmatch(r'\+\s*\d[\d ()\-]{6,}\d',phone):
         raise ValueError('模板号码请包含国家区号，例如 +33 6 12 34 56 78')
-    if previous_phone and previous_phone in footer:
-        return footer.replace(previous_phone,phone,1)
+    if '{phone}' in footer:
+        if footer.count('{phone}') != 1 or re.search(PHONE_PATTERN, footer):
+            raise ValueError("引流文案中有多个联系电话，请保留一个号码")
+        return footer.replace('{phone}',phone)
     numbers=list(re.finditer(PHONE_PATTERN,footer))
     if len(numbers)>1:raise ValueError('引流文案中有多个联系电话，请保留一个号码')
     if numbers:
@@ -145,10 +146,21 @@ def format_phone_like(existing,text,prefer_existing_format=False):
         pass
     country_code_hint=(getattr(old_number,'country_code',0) or
                        phonenumbers.country_code_for_region(region) or 1)
-    raw_text = text
+    raw_text = unicodedata.normalize("NFKC", str(text or "")).strip()
+    if raw_text.startswith("00"):
+        raw_text = "+" + raw_text[2:].lstrip()
+    # A row represents a single destination. Never silently pick one of two.
+    if len(re.findall(r"\+\s*\(?\d",raw_text)) > 1 or len(list(phonenumbers.PhoneNumberMatcher(raw_text, region))) > 1:
+        return ""
+    if re.search(r"\d[\d ()-]{5,}\d\s*[/,;\n]\s*\+?\d[\d ()-]{5,}\d", raw_text):
+        return ""
+    if raw_text.startswith("0") and region in ("US","CA"):
+        return ""
     text=extract_phone_input(raw_text,region) or _fallback_phone_candidate(raw_text)
     if not text:return ''
     formatted,new_number=_canonical_phone(text,region,country_code_hint)
+    if not formatted or formatted.startswith("+0"):
+        return ""
     old_digits=re.sub(r'\D','',existing)
     new_digits=re.sub(r'\D','',formatted)
     try:
@@ -490,6 +502,44 @@ def page_footer(page):
     if len(phones) != 1:
         raise ValueError('这一页没有唯一联系电话，请核对页面资料')
     return text, phones[0]
+
+
+def row_design(pages, position, language, theme, layout, style, entered):
+    """Preview and publish the same contact block, using only the current row."""
+    entered = str(entered or "").strip()
+    if not pages or not entered:
+        number = format_phone_like("+1", entered) if entered else ""
+        if entered and not number:
+            raise ValueError("请输入一个号码并注明国家区号，例如 +64 或 +1。")
+        design = dict(style or {})
+        design.update(theme=theme, layout=layout, footer=number, phone=number,
+                      footer_roles=["phone"] if number else [])
+        if pages:
+            try:
+                source = page_number_for_position(pages, position, language)
+            except ValueError:
+                pass
+            else:
+                design = page_design(pages, source, theme, layout, style, phone_override="")
+    else:
+        source = page_number_for_position(pages, position, language)
+        _, old = page_footer(pages[source])
+        number = format_phone_like(old, entered)
+        if not number:
+            raise ValueError("请输入一个号码并注明国家区号，例如 +64 或 +1。")
+        design = page_design(pages, source, theme, layout, style, phone_override=number if old else None)
+        if not old:
+            design.update(footer=template_footer_with_phone(design['footer'],number), phone=number)
+    phone = design.get("phone")
+    if phone:
+        roles = list(design.get("footer_roles") or [])
+        for index,line in enumerate(design["footer"].splitlines()):
+            if line.strip() == phone:
+                roles.extend([""] * (index + 1 - len(roles)))
+                roles[index] = "phone"
+        design["footer_roles"] = roles
+    design.update(template_language=language, phone_input=entered)
+    return design
 
 
 def page_design(pages, number, theme='白天', layout='自动', style=None, phone_override=None):

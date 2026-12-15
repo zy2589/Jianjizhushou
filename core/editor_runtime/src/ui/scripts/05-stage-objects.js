@@ -1,7 +1,7 @@
 async function placeLibraryAsset(
         id,
         target = "timeline",
-        at = state.currentTime,
+        at = previewSampleTime(),
         trackId = "",
         spliceRegionId = "",
         editMode = state.timelineEditMode,
@@ -43,10 +43,10 @@ async function placeLibraryAsset(
         snapshot();
         const item = {
           id: uid(),
-          trackId: resolveTrackForInsert("video", state.currentTime, state.currentTime + 3, "", "标题"),
+          trackId: resolveTrackForInsert("video", previewSampleTime(), previewSampleTime() + 3, "", "标题"),
           text: "输入标题文字",
-          start: state.currentTime,
-          end: state.currentTime + 3,
+          start: previewSampleTime(),
+          end: previewSampleTime() + 3,
           x: 0,
           y: -120,
           width: Math.round(Number(state.width || 1080) * 0.72),
@@ -136,6 +136,10 @@ async function placeLibraryAsset(
         $("mediaList")
           .querySelectorAll("[data-library-id]")
           .forEach((card) => {
+            if (/Mac/.test(navigator.platform)) {
+              card.draggable = false;
+              card.onpointerdown = event => window.__clipAssistantStartLibraryDrag?.(event,card.dataset.libraryId);
+            }
             card.ondragstart = (event) => {
               event.dataTransfer.effectAllowed = "copy";
               event.dataTransfer.setData(
@@ -225,40 +229,91 @@ async function placeLibraryAsset(
         layerSeekHold.hidden = false;
         $("visualLayer").appendChild(layerSeekHold);
       }
+      function cancelLayerDecoderRetirement(element) {
+        const pending=element?._clipAssistantRetirement;
+        if(!pending)return;
+        clearTimeout(pending.timer);
+        if(pending.frame != null) pending.incoming.cancelVideoFrameCallback?.(pending.frame);
+        delete element._clipAssistantRetirement;
+      }
+      function retireLayerDecoder(outgoing, incoming) {
+        const current=outgoing._clipAssistantRetirement;
+        if(current?.incoming===incoming)return;
+        cancelLayerDecoderRetirement(outgoing);
+        const opaque=Number(incoming.style.opacity || 1)>=.999 && Number(outgoing.style.opacity || 1)>=.999 &&
+          (incoming.style.mixBlendMode || 'normal')==='normal' && (outgoing.style.mixBlendMode || 'normal')==='normal';
+        const sameGeometry=incoming.style.transform===outgoing.style.transform && incoming.style.clipPath===outgoing.style.clipPath;
+        // Transparent/effected or differently positioned cuts must not gain a
+        // second image while the old opaque surface is waiting to retire.
+        if(!opaque || !sameGeometry){outgoing.remove();return;}
+        const pending={incoming,frame:null,timer:null};
+        outgoing._clipAssistantRetirement=pending;
+        const finish=()=>{
+          if(outgoing._clipAssistantRetirement!==pending)return;
+          cancelLayerDecoderRetirement(outgoing);
+          outgoing.remove();
+        };
+        const submitted=(_now,metadata)=>{
+          if(outgoing._clipAssistantRetirement!==pending)return;
+          pending.frame=null;
+          const start=Number(incoming._clipAssistantMedia?.sourceStart || 0);
+          if(Number(metadata?.mediaTime)>=start-1e-7 && !incoming.seeking && incoming.readyState>=2)finish();
+          else pending.frame=incoming.requestVideoFrameCallback(submitted);
+        };
+        // Retain the attached outgoing surface behind its replacement until
+        // the compositor receives a kept frame. Readiness alone precedes paint.
+        if(typeof incoming.requestVideoFrameCallback==='function')pending.frame=incoming.requestVideoFrameCallback(submitted);
+        // Paused/occluded media may not emit another frame callback. The new
+        // surface is already visible; bound retirement without blocking playback.
+        pending.timer=setTimeout(()=>{
+          if(outgoing._clipAssistantRetirement!==pending)return;
+          if(!incoming.seeking && incoming.readyState>=2 && incoming.style.visibility==='visible')finish();
+          else cancelLayerDecoderRetirement(outgoing);
+        },250);
+      }
       function syncLayerVideoVisibility(element, onTimeline) {
         if (element.readyState >= 2 && !element.seeking) {
           element.dataset.decodedFrame = 'true';
+          element.dataset.decodedSourceTime = String(Number(element.currentTime || 0));
         }
         // Seeking temporarily drops readyState; keep the last presented frame.
-        element.style.visibility = onTimeline && (element.readyState >= 2 || element.dataset.decodedFrame === 'true') ? "visible" : "hidden";
+        // A standby's decoded preroll can still belong to the removed range.
+        // A seek updates currentTime before that new picture has been decoded.
+        const decoded = Number(element.dataset.decodedSourceTime);
+        const inRange = Number.isFinite(decoded) && decoded >= Number(element._clipAssistantMedia?.sourceStart || 0) - 1e-7;
+        element.style.visibility = onTimeline && inRange && element.dataset.decodedFrame === 'true' ? "visible" : "hidden";
       }
       function syncLayerVideoElement(element, item) {
         if (!element) return;
+        // Cached decoders must always use the current edit decision.
+        element._clipAssistantMedia = item;
         const rate = editRate(item, Number(state.audio.speed || 1));
-        const untilStart = item.start-state.currentTime;
-        const preroll = Math.min(0.2,Number(item.sourceStart || 0)/rate);
+        const untilStart = item.start-previewSampleTime();
+        const preroll = Math.min(0.8 * Math.max(1, Number(state.playbackSpeed || 1)), Number(item.sourceStart || 0) / rate);
         const warming = state.playing && untilStart>0 && untilStart<=preroll;
-        const frozen = typeof window.spliceShouldFreeze === "function" && window.spliceShouldFreeze(item, state.currentTime);
+        const frozen = typeof window.spliceShouldFreeze === "function" && window.spliceShouldFreeze(item, previewSampleTime());
         const linearLocal = Math.max(
           0,
           Number(item.sourceStart || 0) +
-            (untilStart>0 ? -Math.min(untilStart,preroll) : state.currentTime-item.start) * rate,
+            (untilStart>0 ? -Math.min(untilStart,preroll) : previewSampleTime()-item.start) * rate,
         );
         const local = frozen
           ? Math.max(0, Number(item.spliceFreezeFrame ?? item.sourceStart ?? 0))
-          : (typeof window.spliceLayerSourceTime === "function" && state.currentTime >= item.start
-            ? window.spliceLayerSourceTime(item, state.currentTime)
+          : (typeof window.spliceLayerSourceTime === "function" && previewSampleTime() >= item.start
+            ? window.spliceLayerSourceTime(item, previewSampleTime())
             : linearLocal);
-        const onTimeline = state.currentTime >= item.start && state.currentTime < item.end;
+        const onTimeline = previewSampleTime() >= item.start && previewSampleTime() < item.end;
         const clockMaster = typeof gapPlayback !== "undefined" && !!gapPlayback &&
-          state.videoLayers.find(clip => state.trackVisibility?.[clip.trackId] !== false && state.currentTime >= clip.start && state.currentTime < clip.end)?.id === item.id;
+          state.videoLayers.find(clip => state.trackVisibility?.[clip.trackId] !== false && previewSampleTime() >= clip.start && previewSampleTime() < clip.end)?.id === item.id;
         if (element.readyState >= 2 && !element.seeking) element.dataset.decodedFrame = "true";
+        const nativeAudio = !frozen && nativeLayerAudioBinding(item);
+        const gain = nativeAudio && onTimeline && !rulerScrub ? nativeLayerAudioGain(item,nativeAudio) : 0;
         syncOneAudio(element, local, true, {
-          speed: rate * (warming && local-Number(element.currentTime)>0.015 ? 1.5 : 1), volume: 0, silent: true, preload: frozen || (!onTimeline && !warming) || !state.playing,
+          speed: rate, volume: gain, silent: !nativeAudio || !!rulerScrub, synchronizeRate: !warming, preload: frozen || (!onTimeline && !warming) || !state.playing,
           forceSeek: frozen,
           clockMaster: !frozen && clockMaster && !(typeof continuousPreviewIsCurrent === "function" && continuousPreviewIsCurrent()),
           minSource: Number(item.sourceStart || 0),
-          mappingKey: `${item.url}|${rate}|${Number(item.sourceStart || 0) - item.start * rate}|${item.splicePlaybackMode || "normal-audio"}|${Number(item.spliceFreezeFrame || 0)}|${Number(item.spliceFreezeUntil || 0)}|${frozen ? "hold" : "move"}`,
+          mappingKey: `${state.previewUseOriginal!==false||item.proxyFailed?item.url:item.proxyUrl||item.url}|${rate.toFixed(8)}|${(Number(item.sourceStart || 0) - item.start * rate).toFixed(8)}|${item.splicePlaybackMode || "normal-audio"}|${Number(item.spliceFreezeFrame || 0)}|${Number(item.spliceFreezeUntil || 0)}|${frozen ? "hold" : "move"}`,
         });
         // Readiness can change without a new scene/clip ID. Refresh visibility
         // on the cached-scene path too, including paused seeks into a clip.
@@ -268,7 +323,7 @@ async function placeLibraryAsset(
       function updateCaptionWordStates(element) {
         if (!element) return;
         if (element.querySelector("canvas.caption-paint")) {
-          paintCaptionPreview(element, captionPaintState.caption || captionAtTime(state.currentTime), {
+          paintCaptionPreview(element, captionPaintState.caption || captionAtTime(previewSampleTime()), {
             relayout: false,
           });
           return;
@@ -276,10 +331,10 @@ async function placeLibraryAsset(
         for (const word of element.querySelectorAll(".word[data-start]")) {
           const start = Number(word.dataset.start || 0),
             end = Number(word.dataset.end || start);
-          word.classList.toggle("past", state.currentTime >= end);
+          word.classList.toggle("past", previewSampleTime() >= end);
           word.classList.toggle(
             "active",
-            state.currentTime >= start && state.currentTime < end,
+            previewSampleTime() >= start && previewSampleTime() < end,
           );
         }
         if (element.dataset.animation === "line-pulse") {
@@ -288,7 +343,7 @@ async function placeLibraryAsset(
           if (!activeLine)
             activeLine = lines.find((line) => {
               const words = [...line.querySelectorAll(".word[data-start]")];
-              return words.length && state.currentTime <= Number(words.at(-1).dataset.end || 0);
+              return words.length && previewSampleTime() <= Number(words.at(-1).dataset.end || 0);
             }) || lines.at(-1);
           lines.forEach((line) => line.classList.toggle("active-line", line === activeLine));
         }
@@ -307,7 +362,7 @@ async function placeLibraryAsset(
           const layerIds = [layer.sourceMediaId, layer.libraryId, layer.mediaId, layer.id, layer.url].map(value => String(value || "").toLowerCase()).filter(Boolean);
           return mainIds.some(value => layerIds.includes(value));
         };
-        const time = Number(state.currentTime || 0), mainSettings = mainVideoSettings(clip);
+        const time = Number(previewSampleTime() || 0), mainSettings = mainVideoSettings(clip);
         const mainSourceTime = typeof window.spliceShouldFreeze === "function" && window.spliceShouldFreeze(mainSettings, time)
           ? Number(mainSettings?.spliceFreezeFrame ?? clip.sourceStart ?? 0)
           : Number(clip.sourceStart || 0) + Math.max(0, time - Number(clip.start || 0)) * editRate(clip, Number(state.audio.speed || 1));
@@ -410,7 +465,7 @@ async function placeLibraryAsset(
         lutPreview.style.opacity = String(videoTransform.opacity ?? 1);
         lutPreview.style.mixBlendMode = $("video").style.mixBlendMode;
         $("captionPreview").style.transform = `translate(calc(-50% + ${state.captionTransform.x * px}px),calc(-50% + ${state.captionTransform.y * py}px)) scale(${state.captionTransform.scale || 1})`;
-        renderAuxCaptionPreview(captionAtTime(state.currentTime), px, py);
+        renderAuxCaptionPreview(captionAtTime(previewSampleTime()), px, py);
         $("reviewPreview").style.transform = reviewTransform(px, py);
         const object = currentObject();
         if (object && !["video", "caption", "review", "audio"].includes(state.selected.type)) {
@@ -454,15 +509,15 @@ async function placeLibraryAsset(
         let definition = null,
           intensity = 0,
           mode = "enter";
-        if (state.currentTime < start + enterDuration) {
+        if (previewSampleTime() < start + enterDuration) {
           definition = animationDefinition(item, type, "enter");
-          const progress = clamp((state.currentTime - start) / enterDuration, 0, 1);
+          const progress = clamp((previewSampleTime() - start) / enterDuration, 0, 1);
           intensity = 1 - (1 - Math.pow(1 - progress, 3));
           intensity = 1 - progress * progress * (3 - 2 * progress);
-        } else if (state.currentTime > end - exitDuration) {
+        } else if (previewSampleTime() > end - exitDuration) {
           mode = "exit";
           definition = animationDefinition(item, type, "exit");
-          const progress = clamp((state.currentTime - (end - exitDuration)) / exitDuration, 0, 1);
+          const progress = clamp((previewSampleTime() - (end - exitDuration)) / exitDuration, 0, 1);
           intensity = progress * progress * (3 - 2 * progress);
         }
         if (!definition) return { suffix: "", opacity: Number(item?.opacity ?? 1), filter: "", clipPath: "" };
@@ -576,7 +631,7 @@ async function placeLibraryAsset(
         }
       }
       window.syncCompoundPreviewWrappers = syncCompoundPreviewWrappers;
-      function captionAtTime(time = state.currentTime) {
+      function captionAtTime(time = previewSampleTime()) {
         const t = Number(time || 0);
         const covering = (state.captions || []).filter(
           (item) =>
@@ -588,10 +643,11 @@ async function placeLibraryAsset(
         return covering.sort((left, right) => Number(right.start) - Number(left.start))[0];
       }
       function timelinePreviewSceneAt(time = state.currentTime) {
-        const t = Number(time || 0);
+        const t = previewSampleTime(time);
         const activeMainClip = mainClips().find((clip) => t >= Number(clip.start || 0) && t < Number(clip.end || 0)) || null;
         const activeMainTrack = activeMainClip ? state.mainVideoTrackMap?.[activeMainClip.id] || "video" : "video";
-        const preparedVideoLayers = previewVideoClips(state.videoLayers, t, {
+        const nativePreview=currentNativeTrackPreview();
+        const preparedVideoLayers = previewVideoClips((state.videoLayers||[]).map(clip=>nativeTrackPreviewClip(clip,nativePreview)), t, {
           visible: (track) => state.trackVisibility[track] !== false,
           rate: Number(state.audio.speed || 1),
           lead: 2 * Math.max(1, Number(state.playbackSpeed || 1)),
@@ -662,6 +718,8 @@ async function placeLibraryAsset(
         preview.style.transform = `translate(calc(-50% + ${state.captionTransform.x * px}px),calc(-50% + ${(state.captionTransform.y + auxiliaryCaptionOffset(caption)) * py}px)) scale(${state.captionTransform.scale || 1})`;
       }
       function renderPreviewObjects(force = true) {
+        if (state.backgroundEdit) return;
+        scheduleNativeTrackPreview();
         const liveTime = typeof continuousPreviewTime === "function" ? continuousPreviewTime() : null;
         if (liveTime != null) state.currentTime = liveTime;
         ensureIndependentTransforms();
@@ -692,9 +750,14 @@ async function placeLibraryAsset(
             // Readiness and `seeking` change while a frame is decoding. They
             // are transport state, not scene structure: including them here
             // recreated every visual object during playback and caused visible
-            // stutter. Keep preloaded standby decoders out of the composition
-            // key; the cached path still syncs them for frame-accurate entry.
-            videos: previewScene.visibleVideoLayers.map((item) => [item.id, item.url || item.path || "", item.trackId, item.compoundId, item.compoundStackOrder, item.x, item.y, item.scale, item.rotation, item.opacity, item.cropTop, item.cropBottom, item.cropLeft, item.cropRight]),
+            // stutter. The prepared clip IDs must still invalidate the cache:
+            // its fast path only syncs existing elements and cannot create a
+            // newly approaching standby decoder. Readiness stays out of the key.
+            preparedVideos: activeVideoLayers.map((item) => [item.id,
+              (state.previewUseOriginal!==false || item.proxyFailed ? item.url : item.proxyUrl || item.url),
+              item.start, item.end, item.sourceStart, item.sourceEnd, item.speed,
+              item.splicePlaybackMode, item.spliceFreezeFrame, item.spliceFreezeUntil]),
+            videos: previewScene.visibleVideoLayers.map((item) => [item.id, (state.previewUseOriginal!==false||item.proxyFailed?item.url:item.proxyUrl||item.url) || item.path || "", item.trackId, item.compoundId, item.compoundStackOrder, item.x, item.y, item.scale, item.rotation, item.opacity, item.cropTop, item.cropBottom, item.cropLeft, item.cropRight]),
             images: activeImages.map((item) => [item.id, item.trackId, item.compoundId, item.compoundStackOrder, item.x, item.y, item.scale, item.rotation, item.opacity, item.cropTop, item.cropBottom, item.cropLeft, item.cropRight]),
             titles: activeTitles.map((item) => [item.id, item.trackId, item.compoundId, item.compoundStackOrder, item.x, item.y, item.scale, item.rotation, item.opacity]),
             caption: [caption?.id || "", caption?.compoundId || "", caption?.compoundStackOrder || 0],
@@ -818,16 +881,20 @@ async function placeLibraryAsset(
         lutPreview.style.mixBlendMode = video.style.mixBlendMode;
         for (const item of activeVideoLayers) {
           const rate = editRate(item, Number(state.audio.speed || 1));
-          const decoderKey = JSON.stringify([item.url, item.trackId, rate.toFixed(8),
+          const previewUrl=state.previewUseOriginal!==false||item.proxyFailed?item.url:item.proxyUrl||item.url;
+          const decoderKey = JSON.stringify([previewUrl, item.trackId, rate.toFixed(8),
             (Number(item.sourceStart || 0) - Number(item.start) * rate).toFixed(8)]);
           const el = retainedVideos.get(item.id) || [...retainedVideos.values()].find(
             candidate => candidate.dataset.decoderKey === decoderKey) || document.createElement("video");
+          cancelLayerDecoderRetirement(el);
           for (const [id, candidate] of retainedVideos) if (candidate === el) retainedVideos.delete(id);
           el.dataset.decoderKey = decoderKey;
-          if (el.dataset.sourceUrl !== item.url) { delete el.dataset.decodedFrame; el.dataset.sourceUrl = item.url; el.src = item.url; }
-          el.muted = true;
+          if (el.dataset.sourceUrl !== previewUrl) { delete el.dataset.decodedFrame; delete el.dataset.decodedSourceTime; el.dataset.sourceUrl = previewUrl; el.src = previewUrl; }
+          el._clipAssistantMedia=item;
+          el.onerror=()=>{const source=el._clipAssistantMedia;if(source?._previewOriginal){failNativeTrackPreview();return;}if(source?.proxyUrl&&el.dataset.sourceUrl===source.proxyUrl){source.proxyFailed=true;el.dataset.sourceUrl=source.url;el.src=source.url;}};
+          if(!el.dataset.syncActive)el.muted = true;
           el.preload = "auto";
-          const onTimeline = state.currentTime >= item.start && state.currentTime < item.end;
+          const onTimeline = previewSampleTime() >= item.start && previewSampleTime() < item.end;
           syncLayerVideoVisibility(el, onTimeline);
           el.className = `visualobject videoobject layer-video-decoder ${onTimeline ? "layer-video" : "layer-video-standby"} ${isSelected("videolayer", item.id) ? "selected" : ""}`;
           const spliceStyle = typeof window.splicePreviewStyle === "function"
@@ -850,6 +917,8 @@ async function placeLibraryAsset(
           // metadata arrives; there may be no animation loop to do it later.
           el.onloadedmetadata = el.onloadeddata = el.onseeked = el.oncanplay = () => {
             if (el.isConnected) {
+              const item = el._clipAssistantMedia;
+              if (!item) return;
               syncLayerVideoElement(el, item);
               const loadedSpliceStyle = typeof window.splicePreviewStyle === "function"
                 ? window.splicePreviewStyle({ type: "layer", clip: item, settings: item, media: item }, el.videoWidth || item.sourceWidth, el.videoHeight || item.sourceHeight)
@@ -874,16 +943,17 @@ async function placeLibraryAsset(
           else if (el.parentNode !== layer) layer.appendChild(el);
         }
         for (const unused of retainedVideos.values()) {
-          const incoming = activeVideoLayers.find(item => item.trackId === unused.dataset.previewTrack && state.currentTime >= item.start && state.currentTime < item.end);
+          const incoming = activeVideoLayers.find(item => item.trackId === unused.dataset.previewTrack && previewSampleTime() >= item.start && previewSampleTime() < item.end);
           const replacement = incoming && layer.querySelector(`.layer-video-decoder[data-id="${incoming.id}"]`);
           syncOneAudio(unused, Number(unused.currentTime || 0), false);
           // Hold the last decoded frame only while its replacement is being
           // decoded. Intentional timeline gaps still show the background.
-          if (replacement && (replacement.seeking || replacement.readyState < 2)) {
+          if (replacement && (replacement.seeking || replacement.readyState < 2 || replacement.style.visibility !== "visible")) {
             unused.style.visibility = "visible";
             continue;
           }
-          unused.remove();
+          if(replacement)retireLayerDecoder(unused,replacement);
+          else { cancelLayerDecoderRetirement(unused); unused.remove(); }
         }
         for (const image of activeImages) {
           const el = document.createElement("img");

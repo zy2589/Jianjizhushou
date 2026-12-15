@@ -1,6 +1,8 @@
+import {mergeManuscriptFragments} from "../manuscript-boundaries.mjs";
 import crypto from "node:crypto";
 import { normalizeScriptureReferences } from "../scripture-references.mjs";
 import {
+  scriptureBoundary,
   captionSafeBoxWidth,
   captionWrapLineLimit,
   packWordsIntoLines,
@@ -44,6 +46,30 @@ const TRANSITIVE_VERBS = /^(?:follow|recognize|recognise|hear|welcome|call|love|
 const SUBJECT_WORDS = /^(?:i|we|you|he|she|it|they|there|this|that|these|those|someone|somebody|anyone|everyone|who|what)$/i;
 const FINITE_VERBS = /^(?:am|is|are|was|were|be|been|being|has|have|had|do|does|did|can|could|will|would|shall|should|may|might|must|mustn't|isn't|aren't|wasn't|weren't|hasn't|haven't|hadn't|don't|doesn't|didn't|cannot|can't|won't|wouldn't|shouldn't|follow|recognize|recognise|hear|welcome|call|love|see|know|understand|ignore|attain|choose|save|lead|help|teach|tell|ask|give|find|meet|invite|reject|respect|study|make|take|bring|keep|support|remember|believe|speak|fail|remind|represent|mean|say|stand|open|return|listen|examine|pray|discern|claim|become|belong|speak|shattered|emerged|possess)$/i;
 
+// Language profiles affect cue boundaries only; they never rewrite words.
+const CAPTION_PHRASE_RULES = {
+  fr: {
+    WEAK_CLAUSE_OPENERS:/^(?:de|du|des|à|au|aux|avec|pour|par|sans|en|que|qui|dont|le|la|les|un|une)$/iu,
+    WEAK_CLAUSE_ENDERS:/^(?:de|du|des|à|au|aux|avec|pour|par|sans|en|et|ou|mais|que|qui|dont|le|la|les|un|une|ne|pas|mon|ton|son|notre|votre|leur)$/iu,
+    SUBJECT_WORDS:/^(?:je|tu|il|elle|on|nous|vous|ils|elles|ce|cela)$/iu,
+    NATURAL_BREAK_WORDS:/^(?:mais|donc|cependant|pourtant|lorsque|quand|si)$/iu,
+    OBJECT_PRONOUNS:/^(?:me|te|se|lui|leur|nous|vous)$/iu,
+    TRANSITIVE_VERBS:/$a/, FINITE_VERBS:/$a/,
+  },
+  ht: {
+    WEAK_CLAUSE_OPENERS:/^(?:ki|pou|nan|ak|avèk|sou|anba|yon|kèk)$/iu,
+    WEAK_CLAUSE_ENDERS:/^(?:ki|pou|nan|ak|avèk|sou|anba|yon|kèk|pa|ap|te|ta|pral|ka)$/iu,
+    SUBJECT_WORDS:/^(?:mwen|ou|li|nou|yo|m|w|l|n)$/iu,
+    NATURAL_BREAK_WORDS:/^(?:men|paske|sepandan|kidonk|lè|si)$/iu,
+    OBJECT_PRONOUNS:/^(?:mwen|ou|li|nou|yo|m|w|l|n)$/iu,
+    TRANSITIVE_VERBS:/$a/, FINITE_VERBS:/$a/,
+  },
+  en: {WEAK_CLAUSE_OPENERS,WEAK_CLAUSE_ENDERS,SUBJECT_WORDS,NATURAL_BREAK_WORDS,OBJECT_PRONOUNS,TRANSITIVE_VERBS,FINITE_VERBS},
+};
+function captionPhraseRules(language = "en") {
+  return CAPTION_PHRASE_RULES[language] || CAPTION_PHRASE_RULES.en;
+}
+
 function captionWordKey(word) {
   return String(word?.display || "").replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "").toLowerCase();
 }
@@ -52,14 +78,17 @@ function isWeakCaptionWord(word, pattern) {
   return pattern.test(captionWordKey(word));
 }
 
-function badNaturalBoundary(left, right) {
+function badNaturalBoundary(left, right, language = "en") {
+  const {WEAK_CLAUSE_ENDERS,SUBJECT_WORDS,WEAK_CLAUSE_OPENERS,TRANSITIVE_VERBS,OBJECT_PRONOUNS}=captionPhraseRules(language);
   return isWeakCaptionWord(left, WEAK_CLAUSE_ENDERS) ||
     isWeakCaptionWord(left, SUBJECT_WORDS) ||
     isWeakCaptionWord(right, WEAK_CLAUSE_OPENERS) ||
     (isWeakCaptionWord(left, TRANSITIVE_VERBS) && isWeakCaptionWord(right, OBJECT_PRONOUNS));
 }
 
-function isNaturalConnectorBoundary(words, index) {
+function isNaturalConnectorBoundary(words, index, language = "en") {
+  const {NATURAL_BREAK_WORDS,FINITE_VERBS,SUBJECT_WORDS,OBJECT_PRONOUNS}=captionPhraseRules(language);
+  if (["fr","ht"].includes(language)) return NATURAL_BREAK_WORDS.test(captionWordKey(words[index])) && SUBJECT_WORDS.test(captionWordKey(words[index+1]));
   const connector = captionWordKey(words[index]);
   const left = words[index - 1];
   const right = words[index + 1];
@@ -88,20 +117,22 @@ function isNaturalConnectorBoundary(words, index) {
   return false;
 }
 
-function naturalBoundary(words, index) {
+function naturalBoundary(words, index, language = "en") {
   if (index <= 0 || index >= words.length) return true;
   if (endsCaptionClause(words[index - 1]?.display)) return true;
-  return isNaturalConnectorBoundary(words, index);
+  return isNaturalConnectorBoundary(words, index, language);
 }
 
-function incompleteCommaIntroduction(words, end) {
+function incompleteCommaIntroduction(words, end, language = "en") {
+  if (language !== "en") return false;
   const group = words.slice(0, end);
   if (group.length > 4 || !endsCaptionComma(group.at(-1)?.display)) return false;
   return /^(?:in|on|at|by|with|for|from|during|after|before|under|over|through|among|within)$/i
     .test(captionWordKey(group[0]));
 }
 
-function preferredCaptionSplit(group, item, maxLines, linesNeeded, naturalPunctuation = false) {
+function preferredCaptionSplit(group, item, maxLines, linesNeeded, naturalPunctuation = false, language = "en") {
+  const {WEAK_CLAUSE_OPENERS}=captionPhraseRules(language);
   if (!group.length) return false;
   const candidate = [...group, item];
   if (linesNeeded(candidate) <= maxLines) return false;
@@ -130,14 +161,14 @@ function preferredCaptionSplit(group, item, maxLines, linesNeeded, naturalPunctu
       const leftChars = left.map(word => word.display).join(" ").length;
       const rightChars = right.map(word => word.display).join(" ").length;
       const imbalance = Math.abs(leftChars - rightChars);
-      const penalty = badNaturalBoundary(left.at(-1), right[0]) ? 1000 : 0;
+      const penalty = badNaturalBoundary(left.at(-1), right[0], language) ? 1000 : 0;
       candidates.push({ index, score: penalty + imbalance });
     }
     if (candidates.length) {
       candidates.sort((a,b) => a.score - b.score || Math.abs(a.index - candidate.length / 2) - Math.abs(b.index - candidate.length / 2));
       return candidates[0].index <= group.length;
     }
-    if (badNaturalBoundary(group.at(-1), item)) return false;
+    if (badNaturalBoundary(group.at(-1), item, language)) return false;
   }
   // Avoid starting a new cue with a stranded short function word.
   const last = String(item.display).replace(/[^\p{L}]+$/u, "");
@@ -147,7 +178,8 @@ function preferredCaptionSplit(group, item, maxLines, linesNeeded, naturalPunctu
   return true;
 }
 
-function balancedNaturalGroups(words, maxLines, linesNeeded) {
+function balancedNaturalGroups(words, maxLines, linesNeeded, language = "en") {
+  const {WEAK_CLAUSE_ENDERS,NATURAL_BREAK_WORDS,OBJECT_PRONOUNS,TRANSITIVE_VERBS}=captionPhraseRules(language);
   const count = words.length;
   if (count <= 1) return [words];
   const textLength = (start, end) => words.slice(start, end).reduce((sum, word, index) => sum + String(word.display).length + (index ? 1 : 0), 0);
@@ -189,8 +221,8 @@ function balancedNaturalGroups(words, maxLines, linesNeeded) {
   for (let start = count - 1; start >= 0; start -= 1) {
     for (let end = start + 2; end <= count; end += 1) {
       if (linesNeeded(words.slice(start, end)) > maxLines) continue;
-      if (incompleteCommaIntroduction(words.slice(start), end - start)) continue;
-      if (end < count && (badNaturalBoundary(words[end - 1], words[end]) || !naturalBoundary(words, end))) continue;
+      if (incompleteCommaIntroduction(words.slice(start), end - start, language)) continue;
+      if (end < count && (badNaturalBoundary(words[end - 1], words[end], language) || !naturalBoundary(words, end, language))) continue;
       minGroupsAtNaturalBoundaries[start] = Math.min(
         minGroupsAtNaturalBoundaries[start],
         1 + minGroupsAtNaturalBoundaries[end],
@@ -204,6 +236,7 @@ function balancedNaturalGroups(words, maxLines, linesNeeded) {
     for(let start=count-1;start>=0;start-=1){
       for(let remaining=1;remaining<=groupCount;remaining+=1){
         for(let end=start+1;end<=count;end+=1){
+          if(end<count && words[end]?.keepWithPrevious)continue;
           if (Number.isFinite(minGroupsWithoutSingletons[0]) && end - start < 2) continue;
           if(remaining===1 ? end!==count : minGroups[end]>remaining-1 || count-end<remaining-1)continue;
           const group=words.slice(start,end);
@@ -213,12 +246,12 @@ function balancedNaturalGroups(words, maxLines, linesNeeded) {
           let score=tail.score+deviation*deviation*100;
           if(end<count){
             const left=words[end-1],right=words[end];
-            if(badNaturalBoundary(left,right))score+=100000;
+            if(badNaturalBoundary(left,right,language))score+=100000;
             if(WEAK_CLAUSE_ENDERS.test(captionWordKey(left)))score+=100000;
             const rightKey=captionWordKey(right),leftKey=captionWordKey(left),beforeLeftKey=captionWordKey(words[end-2]);
             const connectorIndex = end;
             if (NATURAL_BREAK_WORDS.test(rightKey)) {
-              if (isNaturalConnectorBoundary(words, connectorIndex)) {
+              if (isNaturalConnectorBoundary(words, connectorIndex, language)) {
                 // A coordinator is useful only when it begins a new predicate
                 // or clause, not when it joins two nouns in the same phrase.
                 score -= rightKey === "and" && OBJECT_PRONOUNS.test(leftKey) && TRANSITIVE_VERBS.test(beforeLeftKey) ? 240 : 90;
@@ -226,9 +259,9 @@ function balancedNaturalGroups(words, maxLines, linesNeeded) {
                 score += 4000;
               }
             }
-            if (!naturalBoundary(words, end)) score += 1800;
-            if (NATURAL_BREAK_WORDS.test(captionWordKey(left)) && !isNaturalConnectorBoundary(words, end - 1)) score += 250;
-            if(String(left.display).match(/[,，]$/u))score+=incompleteCommaIntroduction(words.slice(start),end-start)?10000:-500;
+            if (!naturalBoundary(words, end, language)) score += 1800;
+            if (NATURAL_BREAK_WORDS.test(captionWordKey(left)) && !isNaturalConnectorBoundary(words, end - 1, language)) score += 250;
+            if(String(left.display).match(/[,，]$/u))score+=incompleteCommaIntroduction(words.slice(start),end-start,language)?10000:-500;
             else if(String(left.display).match(/[;；:]$/u))score-=600;
           }
           if(group.length===1)score+=end===count?4000:1200;
@@ -300,6 +333,29 @@ export function flattenCaptionWords(captions = []) {
   return words;
 }
 
+function protectScriptureWords(words) {
+  return words.map((word,index)=>({...word,keepWithPrevious:!!word.keepWithPrevious || scriptureBoundary(words,index),
+    scriptureUnit:!!word.scriptureReference || scriptureBoundary(words,index) || scriptureBoundary(words,index+1)}));
+}
+function prepareCaptionUnits(words,options,language) {
+  const inputCount=words.length;
+  words=mergeManuscriptFragments(words,options.script||'',{normalize:normalizeWord});
+  words=protectScriptureWords(language==='en'?normalizeScriptureReferences(words):words);
+  // A one-word manuscript correction may cover several ASR boxes. Keep all
+  // review evidence together without silently replacing an uncertain word.
+  const references=new Map();
+  for(const word of words)if(word.issueId){
+    const value=String(word.expectedDisplay||word.referenceExpected||'').trim();
+    if(value&&!/\s/u.test(value)){if(!references.has(word.issueId))references.set(word.issueId,new Set());references.get(word.issueId).add(value);}
+  }
+  const output=words.map((word,i)=>({...word,keepWithPrevious:!!word.keepWithPrevious||
+    !!(word.issueId&&word.issueId===words[i-1]?.issueId&&references.get(word.issueId)?.size===1)}));
+  const referenceUnits=output.filter((word,i)=>word.scriptureUnit&&!output[i-1]?.scriptureUnit).length;
+  if(inputCount!==output.length||referenceUnits)options.onBoundaryDiagnostics?.({language,
+    inputWords:inputCount,outputWords:output.length,joinedFragments:inputCount-output.length,referenceUnits});
+  return output;
+}
+
 function captionWordRecord(word) {
   return {
     ...word,
@@ -315,13 +371,13 @@ function captionWordRecord(word) {
   };
 }
 
-function captionFromGroup(group, style, maxWidth, scale) {
+function captionFromGroup(group, style, maxWidth, scale, language = "en") {
   const packed = packWordsIntoLines(group, style, maxWidth, scale);
   return {
     id: crypto.randomUUID(),
     start: group[0].start,
     end: Math.max(Number(group.at(-1).end), Number(group[0].start) + 0.04),
-    text: formatDisplayWords(group),
+    text: formatDisplayWords(group, {language}),
     words: group.map(captionWordRecord),
     lineBreaks: packed.slice(1).map((line) => line.startIndex),
     lineCount: packed.length,
@@ -366,12 +422,14 @@ function bridgeSafeCaptionGaps(captions = []) {
 }
 
 export function regroupCaptions(words, options = {}) {
-  words = normalizeScriptureReferences(words);
+  const language = options.language || "en";
+  words = prepareCaptionUnits(words, options, language);
   // ASR may emit an em-dash construction such as "words—something" as one
   // token because there is no space after the dash. Split that token at the
   // punctuation boundary so the supplementary "something ..." clause can
   // stay together in the next caption. Divide only this token's timing span.
   words = (words || []).flatMap(word => {
+    if (language !== 'en') return [word];
     const display = String(word?.display || "").trim();
     const match = display.match(/^(.+?[—–])(something)([.!?;:,]*)$/iu);
     if (!match) return [word];
@@ -409,26 +467,26 @@ export function regroupCaptions(words, options = {}) {
   let group = [];
   const flush = () => {
     if (!group.length) return;
-    captions.push(captionFromGroup(group, style, maxWidth, scale));
+    captions.push(captionFromGroup(group, style, maxWidth, scale, language));
     group = [];
   };
   if (naturalPunctuation) {
     let sentence=[];
     const flushSentence=()=>{
       if(!sentence.length)return;
-      for(const part of balancedNaturalGroups(sentence,maxLines,linesNeeded))captions.push(captionFromGroup(part,style,maxWidth,scale));
+      for(const part of balancedNaturalGroups(sentence,maxLines,linesNeeded,language))captions.push(captionFromGroup(part,style,maxWidth,scale,language));
       sentence=[];
     };
-    for(const word of words||[]){
+    for(const [wordIndex,word] of (words||[]).entries()){
       const display=String(word?.display||"").trim();if(!display)continue;
       const start=Number(word.start||0),end=Math.max(start+0.04,Number(word.end||start));
       const item={...word,display,start,end},prior=sentence.at(-1);
-      if(sentence.length&&(item.reviewGapBefore||prior?.reviewGapAfter))flushSentence();
+      if(sentence.length&&!item.keepWithPrevious&&(item.reviewGapBefore||prior?.reviewGapAfter||!!item.scriptureUnit!==!!prior?.scriptureUnit))flushSentence();
       sentence.push(item);
       // A comma is a preferred, soft boundary rather than a sentence end.
       // Keep the full clause available to the phrase balancer: hard-flushing
       // at every comma strands short introductions such as "In the Bible,".
-      if(endsCaptionSentence(display) || (endsCaptionColon(display) && sentence.length > 1) || endsCaptionSemicolon(display))flushSentence();
+      if(!words[wordIndex+1]?.keepWithPrevious && (endsCaptionSentence(display) || (endsCaptionColon(display) && sentence.length > 1) || endsCaptionSemicolon(display)))flushSentence();
     }
     flushSentence();
   } else {
@@ -439,11 +497,11 @@ export function regroupCaptions(words, options = {}) {
       const end = Math.max(start + 0.04, Number(word.end || start));
       const item = { ...word, display, start, end };
       const prior = group.at(-1);
-      if (group.length && (item.reviewGapBefore || prior?.reviewGapAfter)) {
+      if (group.length && !item.keepWithPrevious && (item.reviewGapBefore || prior?.reviewGapAfter || !!item.scriptureUnit!==!!prior?.scriptureUnit)) {
         flush();
       } else if (group.length && !item.keepWithPrevious && endsCaptionSentence(prior?.display)) {
         flush();
-      } else if (group.length && !item.keepWithPrevious && preferredCaptionSplit(group, item, maxLines, linesNeeded)) {
+      } else if (group.length && !item.keepWithPrevious && preferredCaptionSplit(group, item, maxLines, linesNeeded, false, language)) {
         flush();
       }
       group.push(item);
@@ -470,7 +528,7 @@ export function regroupCaptions(words, options = {}) {
     const mergedWords = [...previous.words, ...caption.words];
     if (linesNeeded(mergedWords) > maxLines ||
         (naturalPunctuation && (mergedWords.length > maxWords || formatDisplayWords(mergedWords).length > fallbackChars * maxLines))) continue;
-    captions.splice(index - 1, 2, captionFromGroup(mergedWords, style, maxWidth, scale));
+    captions.splice(index - 1, 2, captionFromGroup(mergedWords, style, maxWidth, scale, language));
     index -= 1;
   }
   for (let index = 0; index < captions.length - 1; index += 1) {
@@ -525,7 +583,8 @@ export function regroupProjectCaptions(captions = [], options = {}) {
 }
 
 export function buildCaptions(expectedWords, options = {}) {
-  expectedWords = normalizeScriptureReferences(expectedWords);
+  const language = options.language || "en";
+  expectedWords = prepareCaptionUnits(expectedWords, options, language);
   const maxWords = Math.max(2, Math.min(14, Number(options.maxWords || 7)));
   const lineChars = Math.max(12, Number(options.maxChars || 28));
   const lineCount = Math.max(1, Number(options.maxLines || 2));
@@ -539,7 +598,7 @@ export function buildCaptions(expectedWords, options = {}) {
       id: crypto.randomUUID(),
       start: group[0].start,
       end: group.at(-1).reviewGapAfter ? group.at(-1).end : Math.max(group.at(-1).end, group[0].start + 0.25),
-      text: formatDisplayWords(group),
+      text: formatDisplayWords(group, {language}),
       words: group.map((word) => ({
         ...word,
         display: word.display,
@@ -575,7 +634,7 @@ export function buildCaptions(expectedWords, options = {}) {
           ? Math.max(1, Math.ceil(textLength / lineChars))
           : lineCount + 1;
       };
-      const parts = balancedNaturalGroups(sentence, lineCount, fitsSelectedLayout);
+      const parts = balancedNaturalGroups(sentence, lineCount, fitsSelectedLayout, language);
       if (parts.some((part) => part.length > maxWords || formatDisplayWords(part).length > maxChars)) {
         naturalGroupingFailed = true;
       } else {
@@ -586,7 +645,7 @@ export function buildCaptions(expectedWords, options = {}) {
       }
       sentence = [];
     };
-    for (const word of expectedWords) {
+    for (const [wordIndex,word] of expectedWords.entries()) {
       if (!word.end || word.end <= word.start) continue;
       const display = String(word.display || "").trim();
       if (!display) continue;
@@ -595,9 +654,9 @@ export function buildCaptions(expectedWords, options = {}) {
       const item = { ...word, display, start, end };
       const prior = sentence.at(-1);
       const timingGap = prior ? start - Number(prior.end || 0) : 0;
-      if (sentence.length && (item.reviewGapBefore || prior?.reviewGapAfter || timingGap > 1.85)) flushSentence();
+      if (sentence.length && !item.keepWithPrevious && (item.reviewGapBefore || prior?.reviewGapAfter || timingGap > 1.85 || !!item.scriptureUnit!==!!prior?.scriptureUnit)) flushSentence();
       sentence.push(item);
-      if (endsCaptionSentence(display) || endsCaptionColon(display) || endsCaptionSemicolon(display)) flushSentence();
+      if (!expectedWords[wordIndex+1]?.keepWithPrevious && (endsCaptionSentence(display) || endsCaptionColon(display) || endsCaptionSemicolon(display))) flushSentence();
     }
     flushSentence();
     if (naturalGroupingFailed) {
@@ -621,7 +680,7 @@ export function buildCaptions(expectedWords, options = {}) {
     if (
       group.length &&
       ((!keepReferenceTogether &&
-      (timingGap > splitGap ||
+      (!!word.scriptureUnit!==!!priorWord?.scriptureUnit || timingGap > splitGap ||
         timingGap < -0.02 ||
         (!naturalPunctuation && group.length >= maxWords) ||
         (!naturalPunctuation && candidate.length > maxChars) ||
@@ -630,7 +689,7 @@ export function buildCaptions(expectedWords, options = {}) {
         (!naturalPunctuation && priorClauseEnds && group.length >= 3 && timingGap >= 0.45) ||
         (priorWord &&
           (word.matchType === "spoken_addition") !==
-            (priorWord.matchType === "spoken_addition")))) || word.reviewGapBefore || priorWord?.reviewGapAfter)
+            (priorWord.matchType === "spoken_addition")))) || (!keepReferenceTogether && (word.reviewGapBefore || priorWord?.reviewGapAfter)))
     )
       flush();
     group.push(word);
@@ -650,10 +709,12 @@ export function buildCaptions(expectedWords, options = {}) {
     const previousClosesSentence = endsCaptionSentence(
       previous?.words?.at(-1)?.display || "",
     );
-    const joinsNext = /^(?:and|but|or|so|because|for|yet|then|when|while|if|that|which|who)$/i.test(
+    const joinsNext = (language === 'en'
+      ? /^(?:and|but|or|so|because|for|yet|then|when|while|if|that|which|who)$/i
+      : captionPhraseRules(language).NATURAL_BREAK_WORDS).test(
       singleton.replace(/[^\p{L}]/gu, ""),
     );
-    const shortCloser = /^(?:me|you|it|us|him|her|them)[.!?]["'\u201d\u2019)]*$/i.test(
+    const shortCloser = language === "en" && /^(?:me|you|it|us|him|her|them)[.!?]["'\u201d\u2019)]*$/i.test(
       singleton.replace(/^["“]+/, ""),
     );
     const canMergePrevious =
@@ -697,7 +758,7 @@ export function buildCaptions(expectedWords, options = {}) {
       start: mergedWords[0].start,
       end: mergedWords.at(-1).end,
       words: mergedWords,
-      text: formatDisplayWords(mergedWords),
+      text: formatDisplayWords(mergedWords, {language}),
     };
     if (target === next) captions.splice(index, 2, merged);
     else {
@@ -757,6 +818,7 @@ export function buildReviewCaptions(
         id: issue.id,
         issueId: issue.id,
         type: issue.type,
+        ...(issue.reviewOnly ? {reviewOnly:true,label:issue.label} : {}),
         ...(issue.segmentedRepeat ? {segmentedRepeat:true} : {}),
         pendingCaption: !!issue.pendingCaption,
         needsAudioReview: !!issue.needsAudioReview,
@@ -766,12 +828,12 @@ export function buildReviewCaptions(
         scripture: !!issue.scripture,
         start: issue.start,
         end: Math.min(outputDuration, Math.max(issue.start + 0.12, issue.end)),
-        text: issue.type === "repeat" ? `重复：${spoken || explicit}` : issue.type === "mismatch" ? `正确文案：${explicit || "需核对"}` : cuttable || acceptable
+        text: issue.reviewOnly ? `${issue.label || "待复听"}：${explicit || spoken || "需核对"}` : issue.type === "repeat" ? `重复：${spoken || explicit}` : issue.type === "mismatch" ? `正确文案：${explicit || "需核对"}` : cuttable || acceptable
           ? spoken || explicit || "未识别出文字"
           : explicit || "需补录",
         expectedText: explicit,
         spokenText: issue.spokenText,
-        action: issue.type === "missing" ? "missing" : issue.type === "repeat" ? "review" : "replace",
+        action: issue.reviewOnly ? "review" : issue.type === "missing" ? "missing" : issue.type === "repeat" ? "review" : "replace",
       };
     })
     .filter(Boolean);

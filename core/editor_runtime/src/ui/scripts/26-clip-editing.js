@@ -92,6 +92,7 @@ function materializeMainSegment(type, id) {
     const entry = timelineCopyEntry(target.type,target.id);
     if (!entry) continue;
     const object = entry.object;
+    object.preserveTimelineOnAnalysis = true;
     object.id = uid(); object.linkGroupId = state.avLinked ? group : "";
     object.sourceMediaId=object.sourceMediaId||state.video.path;
     for(const caption of [...(state.captions||[]),...(state.reviewCaptions||[])]){if((caption.ownerClipType||"video")===target.type&&(caption.ownerClipId===id||(!caption.ownerClipId&&caption.start>=clip.start-1e-7&&caption.end<=clip.end+1e-7))){caption.ownerClipId=object.id;caption.ownerClipType=entry.type==='audioasset'?'audioasset':'videolayer';caption.sourceMediaId=state.video.path;

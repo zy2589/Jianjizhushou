@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import {mediaTaskScheduler} from '../media-task-scheduler.mjs';
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
@@ -480,8 +481,11 @@ export function videoEncodeArgs(encoder, options = {}) {
 }
 
 export function run(binary, args, options = {}) {
+  return mediaTaskScheduler.schedule(registerControl=>runMediaProcess(binary,args,{...options,registerControl}),{background:!!options.lowPriority,signal:options.signal});
+}
+function runMediaProcess(binary, args, options = {}) {
   return new Promise((resolve, reject) => {
-    const { lowPriority = false, signal, ...spawnOptions } = options;
+    const { lowPriority = false, signal, registerControl, onStdout, ...spawnOptions } = options;
     const abortError = () => {
       const error = new Error("媒体处理已取消。");
       error.name = "AbortError";
@@ -496,6 +500,9 @@ export function run(binary, args, options = {}) {
       stdio: ["ignore", "pipe", "pipe"],
       ...spawnOptions,
     });
+    let suspended=false;
+    const resume=()=>{if(suspended){try{child.kill('SIGCONT');}catch{}suspended=false;}};
+    registerControl?.({pause:()=>{if(process.platform==='darwin'&&!suspended){try{child.kill('SIGSTOP');suspended=true;}catch{}}},resume,cancel:()=>{resume();try{child.kill();}catch{}}});
     if (lowPriority && child.pid)
       try {
         os.setPriority(child.pid, 12);
@@ -513,10 +520,11 @@ export function run(binary, args, options = {}) {
     };
     const onAbort = () => {
       aborted = true;
+      resume();
       try { child.kill(); } catch {}
     };
     signal?.addEventListener("abort", onAbort, { once: true });
-    child.stdout?.on("data", (chunk) => stdout.push(chunk));
+    child.stdout?.on("data", (chunk) => {if(onStdout)onStdout(chunk);else stdout.push(chunk);});
     child.stderr?.on("data", (chunk) => {
       stderr = (stderr + chunk.toString()).slice(-12000);
     });

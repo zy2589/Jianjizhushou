@@ -1,3 +1,4 @@
+import {recordGeneratedCache} from '../generated-cache-index.mjs';
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -11,7 +12,7 @@ import {
   waveformPeaks,
   waveformChannelPeaks,
 } from "../pausecut.mjs";
-import { mediaBinary, supportRoot, probeMedia, run } from "./core.mjs";
+import { mediaBinary, supportRoot, probeMedia, probeMediaAsync, run } from "./core.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -46,12 +47,35 @@ export async function extractAudioSamples(
 }
 
 export async function analyzeWaveform(inputPath, points = 1800, options = {}) {
-  const samples = await extractAudioSamples(inputPath, 6000, true, 2, options);
-  return waveformChannelPeaks(
-    samples,
-    Math.max(600, Math.min(180000, Number(points) || 1800)),
-    2,
-  );
+  const count=Math.max(600,Math.min(180000,Number(points)||1800));
+  const stat=fs.statSync(inputPath);
+  const identity=crypto.createHash('sha256').update(JSON.stringify([path.resolve(inputPath),stat.size,stat.mtimeMs,count,'stream-stereo-v1'])).digest('hex');
+  const directory=path.join(supportRoot(),'previews','waveforms');fs.mkdirSync(directory,{recursive:true});
+  const cache=path.join(directory,identity+'.json');
+  recordGeneratedCache(supportRoot(),cache,[inputPath]);
+  try{const saved=JSON.parse(fs.readFileSync(cache,'utf8'));if(Array.isArray(saved)&&saved.length<=count)return saved;}catch{}
+  const duration=Number(options.duration)||(await probeMediaAsync(inputPath,{signal:options.signal})).duration;
+  if(!(duration>0))return [];
+  const bucket=Math.max(1,Math.ceil(duration*6000/count)),peaks=[];
+  let frame=0,carry=Buffer.alloc(0);
+  const consume=chunk=>{
+    const data=carry.length?Buffer.concat([carry,chunk]):chunk;
+    const complete=data.length-data.length%8;
+    for(let offset=0;offset<complete;offset+=8,frame++){
+      const index=Math.min(count-1,Math.floor(frame/bucket));
+      const row=peaks[index] ||= [1,-1,1,-1];
+      for(let channel=0;channel<2;channel++){
+        const value=data.readFloatLE(offset+channel*4)||0;
+        row[channel*2]=Math.min(row[channel*2],value);row[channel*2+1]=Math.max(row[channel*2+1],value);
+      }
+    }
+    carry=Buffer.from(data.subarray(complete));
+  };
+  await run(mediaBinary('ffmpeg'),['-nostdin','-v','error','-threads','2','-i',inputPath,'-vn','-ac','2','-ar','6000','-f','f32le','pipe:1'],{lowPriority:true,signal:options.signal,onStdout:consume});
+  const result=peaks.map(row=>row.map(value=>Number(value.toFixed(4))));
+  const temporary=cache+'.'+crypto.randomUUID()+'.tmp';
+  try{fs.writeFileSync(temporary,JSON.stringify(result));fs.renameSync(temporary,cache);}finally{fs.rmSync(temporary,{force:true});}
+  return result;
 }
 
 export async function analyzeWaveformRange(inputPath, start = 0, duration = 8) {

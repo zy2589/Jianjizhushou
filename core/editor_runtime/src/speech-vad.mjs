@@ -271,8 +271,8 @@ export function restoreVadTranscriptTimes(segments = [], mapping = []) {
       const midpoint = (start + end) / 2;
       const selected = overlaps.find((item) => midpoint >= item.start && midpoint <= item.end) || overlaps[0];
       const sourceStart = Number(selected.range.sourceStart);
-      const from = Math.max(0, Math.min(selected.end - selected.start, start - selected.range.compactStart));
-      const to = Math.max(from + 0.001, Math.min(selected.end - selected.start, end - selected.range.compactStart));
+      const from = selected.start - Number(selected.range.compactStart);
+      const to = selected.end - Number(selected.range.compactStart);
       output.push({
         ...segment,
         start: sourceStart + from,

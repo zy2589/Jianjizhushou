@@ -27,6 +27,14 @@ ICON_FONT = ('Segoe MDL2 Assets', 12)
 UI_FONT = ('Microsoft YaHei UI', 10)
 
 
+if sys.platform == 'darwin':
+    ICONS = dict(copy='复制', undo='撤销', redo='重做', history='历史',
+                 more='更多', folder='浏览', download='下载', cancel='取消',
+                 clear='清空', settings='设置', note='备注', tidy='整理',
+                 search='搜索', sun='浅色', moon='深色', fill='填入')
+    ICON_FONT = UI_FONT = ('PingFang SC', 12)
+
+
 class ToolTip:
     def __init__(self, widget, text):
         self.widget, self.text = widget, text
@@ -63,13 +71,13 @@ class ToolTip:
 
 def icon_button(parent, icon, tooltip, command):
     button = ttk.Button(parent, text=ICONS[icon], command=command,
-                        style='Icon.TButton', width=2, takefocus=True)
+                        style='Icon.TButton', width=(0 if sys.platform == 'darwin' else 2), takefocus=True)
     button.tooltip = ToolTip(button, tooltip)
     return button
 
 
 def icon_menu(parent, icon, tooltip):
-    button = ttk.Button(parent, text=ICONS[icon], style='Icon.TButton', width=2,
+    button = ttk.Button(parent, text=ICONS[icon], style='Icon.TButton', width=(0 if sys.platform == 'darwin' else 2),
                         takefocus=False, cursor='hand2')
     menu = DarkPopupMenu(button, PALETTES['深色'])
     button.configure(command=menu.post)
@@ -91,6 +99,9 @@ class DarkPopupMenu:
         self._close_job = None
         self._open_job = None
         self._children = []
+        self._watch_job = None
+        self._outside_samples = 0
+        self._outside_binding = None
 
     def add_command(self, *, label, command):
         self.items.append(('command', label, command))
@@ -108,7 +119,10 @@ class DarkPopupMenu:
         self.items.append(('separator',))
 
     def post(self):
+        was_open = self.popup is not None
         self._root_menu._close()
+        if was_open:
+            return
         self._root_menu = self
         self._windows = []
         x = self.owner.winfo_rootx()
@@ -116,6 +130,9 @@ class DarkPopupMenu:
         self._show_at(x, y)
         self.popup.bind('<Escape>', lambda _event: self._root_menu._close())
         self.popup.focus_force()
+        self._outside_binding = self.root_widget.bind('<ButtonPress-1>', self._outside_click, add='+')
+        self._outside_samples = 0
+        self._watch_pointer()
 
     def _show_at(self, x, y, parent_row=None):
         root = self._root_menu
@@ -157,8 +174,9 @@ class DarkPopupMenu:
             row.bind('<Button-1>', lambda _e, i=index: self._activate(i), add='+')
             text.bind('<Button-1>', lambda _e, i=index: self._activate(i), add='+')
             row.bind('<Leave>', lambda _e: root._schedule_close(), add='+')
-            popup.bind('<Enter>', lambda _e: root._cancel_close(), add='+')
-            popup.bind('<Leave>', lambda _e: root._schedule_close(), add='+')
+        popup.bind('<Enter>', lambda _e: root._cancel_close(), add='+')
+        popup.bind('<Leave>', lambda _e: root._schedule_close(), add='+')
+        popup.bind('<Escape>', lambda _e: root._close())
         popup.update_idletasks()
         width = max(196, popup.winfo_reqwidth())
         height = popup.winfo_reqheight()
@@ -237,6 +255,10 @@ class DarkPopupMenu:
     def _close_descendants(self):
         root = self._root_menu
         def close_tree(menu):
+            if menu._open_job is not None:
+                try: self.root_widget.after_cancel(menu._open_job)
+                except tk.TclError: pass
+                menu._open_job = None
             for item in menu.items:
                 if item[0] == 'cascade':
                     close_tree(item[2])
@@ -275,9 +297,48 @@ class DarkPopupMenu:
                     return
         root._close()
 
+    def _contains_point(self, x, y):
+        widgets = [self.owner] + [popup for popup, _menu in self._windows]
+        for widget in widgets:
+            try:
+                if widget.winfo_exists():
+                    left, top = widget.winfo_rootx(), widget.winfo_rooty()
+                    if left <= x <= left + widget.winfo_width() and top <= y <= top + widget.winfo_height():
+                        return True
+            except tk.TclError:
+                pass
+        return False
+
+    def _outside_click(self, event):
+        if not self._contains_point(event.x_root, event.y_root):
+            self._close()
+
+    def _watch_pointer(self):
+        self._watch_job = None
+        if self.popup is None:
+            return
+        try:
+            inside = self._contains_point(self.root_widget.winfo_pointerx(), self.root_widget.winfo_pointery())
+            self._outside_samples = 0 if inside else self._outside_samples + 1
+            if self._outside_samples >= 3:
+                self._close()
+                return
+            self._watch_job = self.root_widget.after(90, self._watch_pointer)
+        except tk.TclError:
+            self._close()
+
     def _close(self):
         root = self._root_menu
         root._cancel_close()
+        if root._watch_job is not None:
+            try: root.root_widget.after_cancel(root._watch_job)
+            except tk.TclError: pass
+            root._watch_job = None
+        if root._outside_binding is not None:
+            try: root.root_widget.unbind('<ButtonPress-1>', root._outside_binding)
+            except tk.TclError: pass
+            root._outside_binding = None
+        root._close_descendants()
         if root._open_job is not None and root.popup and root.popup.winfo_exists():
             try:
                 root.popup.after_cancel(root._open_job)
@@ -368,6 +429,12 @@ def apply_appearance(root, appearance):
     # Keep the clam layout, but own its slider elements so the handle remains
     # visible on both dark and light backgrounds.
     theme_name = 'ClipAssistant'
+    # ttk styles belong to the Tcl interpreter, not a Toplevel. Reapplying
+    # defaults from a template/color popup overwrote the shell's font and
+    # padding and resized the entire downloader behind that popup.
+    if isinstance(root, tk.Toplevel) and theme_name in style.theme_names():
+        root.configure(background=colors['bg'])
+        return
     theme_created = theme_name not in style.theme_names()
     image_owner = root._root()
     if theme_created:

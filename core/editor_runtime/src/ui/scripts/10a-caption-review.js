@@ -99,6 +99,11 @@ function syncCaptionCorrectionReviews() {
   state.reviewCaptions ||= [];
   state.issues ||= [];
   syncReviewCaptionTimesFromWords();
+  if (state.manuscriptLanguage && !['en','auto'].includes(state.manuscriptLanguage)) {
+    deduplicateReviewCaptionMarkers();
+    if (typeof syncReviewIssueTimes === 'function') syncReviewIssueTimes();
+    return;
+  }
   normalizeCaptionPhraseReviews();
   const resolved = new Set(correctExpandedCaptionWords(state.captions));
   const cosmetic = new Set();
@@ -247,10 +252,10 @@ async function fetchCaptionMeaning(review, event, force = false) {
   meaningReviewPending.add(review.id);
   review.meaningReviewStatus='loading';
   try {
-    const fallback=await nativeCall('captionMeaningFallback',{items:[{id:review.id,spoken,expected,...context}]});
+    const fallback=await nativeCall('captionMeaningFallback',{language:state.manuscriptLanguage||'en',items:[{id:review.id,spoken,expected,...context}]});
     const definition=fallback.items?.find(i=>i.id===review.id);
     if(definition && state.projectId===project){Object.assign(review,definition,{meaningReviewStatus:'dictionary'});refreshCaptionMeaningDialog();}
-    const result=await Promise.race([nativeCall('reviewCaptionMeanings',{items:[{id:review.id,spoken,expected,...context}]}),new Promise((_,reject)=>{meaningTimeout=setTimeout(()=>reject(Error('中文查询超时')),20000);})]);
+    const result=await Promise.race([nativeCall('reviewCaptionMeanings',{language:state.manuscriptLanguage||'en',items:[{id:review.id,spoken,expected,...context}]}),new Promise((_,reject)=>{meaningTimeout=setTimeout(()=>reject(Error('中文查询超时')),20000);})]);
     const row=result.items?.find(i=>i.id===review.id);
     if (!row) {
       meaningReviewFailures.set(requestKey,Date.now());
@@ -269,7 +274,7 @@ async function fetchCaptionMeaning(review, event, force = false) {
     for (const issue of state.issues) if (issue.id===(current.issueId || current.id)) Object.assign(issue,row,{id:issue.id});
     for (const caption of state.captions) for (const word of caption.words || []) if (word.issueId===(current.issueId || current.id)) {
       word.meaningReview={...row,spokenText:spoken,expectedText:expected,type:'mismatch'};
-      if (row.meaningImpact==='same') {word.issueType='';word.issueId='';word.action='';word.matchType='match';}
+      if (!current.reviewOnly && row.meaningImpact==='same') {word.issueType='';word.issueId='';word.action='';word.matchType='match';}
     }
     renderTimeline();renderCaptionInspector(true);renderAutoTranscript();queueAutosave();
     if (row.meaningImpact!=='same') {

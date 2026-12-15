@@ -64,6 +64,10 @@
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="4" x2="19" y2="20"/><polyline points="5 6 13 12 5 18"/></svg>
               </button>
 
+              <select class="btn" id="trimGestureMode" aria-label="修剪方式" title="选择修剪方式后，进入修剪模式；Shift 临时滚动或滑动，Option 临时滑移">
+                <option value="ripple">波纹修剪</option><option value="roll">滚动修剪</option><option value="slip">滑移内容</option><option value="slide">滑动片段</option>
+              </select>
+              <span id="timelineToolHint" class="small" role="status">选择：拖动片段移动，拖动边缘只修剪当前片段</span>
               <span class="tool-separator"></span>
 
               <!-- 达芬奇标准组 2: 辅助对齐与联动开关 -->

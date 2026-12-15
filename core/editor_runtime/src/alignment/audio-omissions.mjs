@@ -2,9 +2,9 @@ import {alignScript} from './engine.mjs';
 
 // A missing ASR token is not evidence of an unread word. Recover only tokens
 // heard in a fresh, unprompted audio pass between the same spoken neighbours.
-export async function recoverAudioOmissions({segments,script,duration,transcribe,maxChecks=12}) {
+export async function recoverAudioOmissions({segments,script,duration,transcribe,maxChecks=12,language="en"}) {
   if (!script || typeof transcribe!=='function') return segments;
-  const aligned=alignScript({segments,script,duration,recoverMissing:false});
+  const aligned=alignScript({segments,script,duration,recoverMissing:false,language});
   const words=aligned.spoken.map(w=>({...w})),operations=aligned.operations;
   let checks=0,recoveredAny=false;
   for(let i=0;i<operations.length;i++) {
@@ -22,7 +22,7 @@ export async function recoverAudioOmissions({segments,script,duration,transcribe
       if(error?.name==='AbortError'||error?.message==='cancelled')throw error;
       continue;
     }
-    const fresh=alignScript({segments:heard,script:'',duration:to-from,recoverMissing:false}).spoken;
+    const fresh=alignScript({segments:heard,script:'',duration:to-from,recoverMissing:false,language}).spoken;
     const wanted=[left.spoken.norm,...run.map(op=>op.expected.norm),right.spoken.norm];
     for(let j=0;j<=fresh.length-wanted.length;j++) {
       const sequence=fresh.slice(j,j+wanted.length);

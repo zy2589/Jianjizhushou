@@ -180,7 +180,7 @@ function addLibraryAsset(media, kind) {
           const unresolved=result.results.filter(row => !row.replacement);
           const summary=`已关联 ${matched.length} 个素材，未匹配 ${unresolved.length} 个。`;
           toast(summary);
-          if(unresolved.length) alert(summary+'\n'+unresolved.map(row => `${row.name}：${row.status === 'ambiguous' ? '多个同名候选，请选择更具体的文件夹' : row.status === 'invalid' ? row.error : '未找到名称及大小匹配的文件'}`).join('\n'));
+          if(unresolved.length) alert(summary+'\n'+unresolved.map(row => `${row.name}：${row.status === 'ambiguous' ? '存在多个匹配候选，请选择更具体的文件夹' : row.status === 'invalid' ? row.error : '未找到匹配素材'}`).join('\n'));
           return matched.length > 0;
         } catch (error) {
           toast(`重新关联失败：${error.message}`);
@@ -204,7 +204,9 @@ function addLibraryAsset(media, kind) {
             if (matches(item)) {
               const waiting = !!item.analysisPending;
               Object.assign(item, result, { analysisPending: false });
-              if (waiting && !item.preserveTimelineOnAnalysis && Number(result.duration || 0) > 0 && "start" in item) {
+              const editedRange = Number(item.sourceStart || 0) > 1e-7 ||
+                (item.sourceEnd != null && Number.isFinite(Number(item.sourceEnd)));
+              if (waiting && !item.preserveTimelineOnAnalysis && !editedRange && Number(result.duration || 0) > 0 && "start" in item) {
                 item.sourceDuration = Number(result.duration);
                 item.end = Number(item.start || 0) +
                   Number(result.duration) / Math.max(0.5, Number(state.audio.speed || 1));
@@ -536,6 +538,8 @@ function addLibraryAsset(media, kind) {
               libraryId: asset.id,
               path: asset.path,
               url: asset.url,
+              proxyUrl:asset.proxyUrl||'',proxyPath:asset.proxyPath||'',
+              sourceIdentity:asset.sourceIdentity,
               playbackAudioPath: asset.playbackAudioPath || "",
               playbackAudioUrl: asset.playbackAudioUrl || "",
               name: asset.name,

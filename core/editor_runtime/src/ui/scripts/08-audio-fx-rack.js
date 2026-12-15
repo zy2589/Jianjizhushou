@@ -230,17 +230,17 @@ function mainAudioSettings(clip, create = true) {
           toast(error.message);
         }
       }
-      async function ensureAudioFxHumAnalysis(includeAllClips = false) {
+      async function ensureAudioFxHumAnalysis(includeAllClips = false, sourceState = state) {
         const groups = [];
-        if (state.video?.path) {
-          groups.push({ owner: state, key: "audioFxRack", path: state.video.path, time: 0 });
+        if (sourceState.video?.path) {
+          groups.push({ owner: sourceState, key: "audioFxRack", path: sourceState.video.path, time: 0 });
           if (includeAllClips) {
-            for (const settings of Object.values(state.mainAudioClipSettings || {}))
-              groups.push({ owner: settings, key: "fxRack", path: state.video.path, time: 0 });
+            for (const settings of Object.values(sourceState.mainAudioClipSettings || {}))
+              groups.push({ owner: settings, key: "fxRack", path: sourceState.video.path, time: 0 });
           }
         }
         if (includeAllClips) {
-          for (const asset of state.audioAssets || [])
+          for (const asset of sourceState.audioAssets || [])
             if (asset.path) groups.push({ owner: asset, key: "fxRack", path: asset.path, time: Number(asset.sourceStart || 0) });
         }
         const profileBySource = new Map();
@@ -274,9 +274,8 @@ function mainAudioSettings(clip, create = true) {
           }
         }
         if (changed) {
-          if (state.denoisedAudio?.includesAudioFx) state.denoisedAudio = null;
-          queueAutosave();
-          renderAudioFxRack();
+          if (sourceState.denoisedAudio?.includesAudioFx) sourceState.denoisedAudio = null;
+          if (sourceState === state) { queueAutosave(); renderAudioFxRack(); }
         }
         return changed;
       }
@@ -335,21 +334,25 @@ function mainAudioSettings(clip, create = true) {
       }
       async function applyAudioFxTrack() {
         if (!state.video?.path || state.audioFxScope !== "track") return;
+        const context=captureAudioProcessingContext(true);
         const button = $("applyAudioFxRack");
         button.disabled = true;
         button.textContent = "正在处理整轨…";
         $("audioFxState").textContent = "正在按当前顺序生成高级音轨缓存…";
         try {
-          await ensureAudioFxHumAnalysis(false);
-          const settings = audioFxPreviewSettings();
+          await ensureAudioFxHumAnalysis(false,context.data);
+          if(!context.isCurrent())return toast('工程或参数已改变，本次未套用音频结果');
+          const settings = withIsolatedProjectMatchState(context.data,()=>audioFxPreviewSettings());
           settings.clipFxRack = [];
           settings.clipFxBypass = true;
           const media = await nativeCall("applyAudioFxTrack", {
-            projectId: state.projectId, path: state.video.path, settings,
+            projectId: context.projectId, path: context.path, settings,
           });
+          if(!context.isCurrent())return toast('工程或参数已改变，本次未套用音频结果');
+          state.audioFxRack=context.data.audioFxRack;
           state.denoisedAudio = {
-            ...media, sourcePath: state.video.path, mode: "audio-fx-rack",
-            includesAudioFx: true, fxSignature: audioFxSignature(),
+            ...media, sourcePath: context.path, mode: "audio-fx-rack",
+            includesAudioFx: true, fxSignature: audioFxSignature(), denoiseWasEnabled:!!state.denoiseEnabled,
             configSignature: denoiseSettingsSignature(),
           };
           syncPreviewAudio();

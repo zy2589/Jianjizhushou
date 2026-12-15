@@ -438,9 +438,10 @@ export async function judgeAlignmentIssues({
   const reviewMode = normalizeReviewMode(mode);
   const decisions = [];
   const batches = [];
-  for (let offset = 0; offset < issues.length; offset += MAX_BATCH) {
+  const batchSize = loadReviewSettings().provider === "apple-local" ? 3 : MAX_BATCH;
+  for (let offset = 0; offset < issues.length; offset += batchSize) {
     if (signal?.aborted) throw new Error("cancelled");
-    const batch = issues.slice(offset, offset + MAX_BATCH);
+    const batch = issues.slice(offset, offset + batchSize);
     const payload = batch.map((issue) => issueJudgePayload(issue, operations));
     const userPrompt = [
       `Mode: ${reviewMode}`,

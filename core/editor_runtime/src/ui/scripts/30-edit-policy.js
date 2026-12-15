@@ -110,3 +110,27 @@ function moveBoundCaptions(clip,previous){
  }
  if(typeof syncReviewIssueTimes==='function')syncReviewIssueTimes();
 }
+
+function bindLegacyCaptionsToClip(clip,type){
+ const audio=type==='audioasset',family=audio?state.audioAssets:state.videoLayers;
+ const owners=new Set([...state.videoLayers,...state.audioAssets,...mainClips(),...mainAudioClips()].map(x=>x.id));
+ const rate=editRate(clip,Number(state.audio.speed||1));
+ for(const caption of [...(state.captions||[]),...(state.reviewCaptions||[])]){
+  if(caption.ownerClipId===clip.id || owners.has(caption.ownerClipId))continue;
+  if(audio!==['audio','audioasset'].includes(caption.ownerClipType||'video'))continue;
+  if(isTrackLocked(caption.trackId||'caption')||!isTrackSyncLocked(caption.trackId||'caption'))continue;
+  if(caption.sourceMediaId && caption.sourceMediaId!==(clip.sourceMediaId||clip.path))continue;
+  const candidates=family.filter(x=>(x.sourceMediaId||x.path)===(clip.sourceMediaId||clip.path)&&caption.start>=x.start-1e-7&&caption.end<=x.end+1e-7);
+  if(candidates.length!==1||candidates[0].id!==clip.id)continue;
+  caption.ownerClipId=clip.id;caption.ownerClipType=type;caption.sourceMediaId=clip.sourceMediaId||clip.path;
+  if(!Number.isFinite(caption.sourceStart)){caption.sourceStart=clip.sourceStart+(caption.start-clip.start)*rate;caption.sourceEnd=clip.sourceStart+(caption.end-clip.start)*rate;}
+  for(const word of caption.words||[])if(!Number.isFinite(word.sourceStart)){word.sourceStart=clip.sourceStart+(word.start-clip.start)*rate;word.sourceEnd=clip.sourceStart+(word.end-clip.start)*rate;}
+ }
+}
+function recoverableSourceGap(clip,type,edge){
+ const family=type==='audioasset'?state.audioAssets:state.videoLayers;
+ const neighbor=family.find(x=>x.id!==clip.id&&x.trackId===clip.trackId&&(x.sourceMediaId||x.path)===(clip.sourceMediaId||clip.path)&&Math.abs((edge==='end'?x.start-clip.end:clip.start-x.end))<1e-7);
+ if(!neighbor)return 0;
+ const gap=edge==='end'?Number(neighbor.sourceStart)-Number(clip.sourceEnd):Number(clip.sourceStart)-Number(neighbor.sourceEnd);
+ return Math.max(0,gap/editRate(clip,Number(state.audio.speed||1)));
+}

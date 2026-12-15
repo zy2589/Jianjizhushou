@@ -1,9 +1,19 @@
 function baseMainClips() {
         return editSourceClips(state.sourceDuration,state.removals,state.manualCuts,state.audio.speed);
       }
+      let mainClipSnapshot = null;
+      let mainClipSnapshotActive = false;
+      function withMainClipSnapshot(callback) {
+        const previous = mainClipSnapshot, active = mainClipSnapshotActive;
+        mainClipSnapshot = null;
+        mainClipSnapshotActive = true;
+        try { return callback(); }
+        finally { mainClipSnapshot = previous; mainClipSnapshotActive = active; }
+      }
       function mainClips() {
+        if (mainClipSnapshotActive && mainClipSnapshot) return mainClipSnapshot;
         const globalOffset = Math.max(0, Number(state.mainTimelineOffset || 0));
-        return baseMainClips().map((clip) => {
+        const clips = baseMainClips().map((clip) => {
           const offset = Number(state.mainVideoClipOffsets?.[clip.id] || 0);
           return {
             ...clip,
@@ -11,6 +21,8 @@ function baseMainClips() {
             end: Math.max(0, clip.end + globalOffset + offset),
           };
         }).sort((a, b) => a.start - b.start);
+        if (mainClipSnapshotActive) mainClipSnapshot = clips;
+        return clips;
       }
       function bestClipOverlap(clips, start, end, axis = "timeline") {
         const fromKey = axis === "source" ? "sourceStart" : "start";

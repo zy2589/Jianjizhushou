@@ -1,9 +1,11 @@
+import {haitianWordKey} from "./language-specific.mjs";
 import {displayWords, normalizeWord} from './engine.mjs';
 
 // Sentence spans are not word timestamps. Re-listen to the actual sentence,
 // without the manuscript prompt. Keep the original recognized sentence if the
 // selected engine only returns coarse timing or the verification call fails.
-export async function refineSentenceTimings(segments, {duration, transcribe}) {
+export async function refineSentenceTimings(segments, {duration, transcribe, language="en"}) {
+  const normalize = language === "en" ? normalizeWord : haitianWordKey;
   const result=[];
   for (const segment of segments) {
     const tokens=displayWords(segment.text);
@@ -19,10 +21,10 @@ export async function refineSentenceTimings(segments, {duration, transcribe}) {
     }
     const words=(heard||[]).filter(w=>displayWords(w.text).length===1 && Number.isFinite(w.start) && Number.isFinite(w.end) && w.start>=0 && w.end>w.start && w.end<=end-start+.001)
       .map(w=>({...w,start:w.start+start,end:w.end+start}));
-    const expected=tokens.map(w=>normalizeWord(w.display));
+    const expected=tokens.map(w=>normalize(w.display));
     let hit=-1;
     for(let i=0;i<=words.length-tokens.length;i++){
-      if(expected.every((text,j)=>normalizeWord(words[i+j].text)===text &&
+      if(expected.every((text,j)=>normalize(words[i+j].text)===text &&
         (!j || (words[i+j].start>=words[i+j-1].start && words[i+j].end>=words[i+j-1].end))) &&
         words[i].start>=Number(segment.start)-.25 && words[i+tokens.length-1].end<=Number(segment.end)+.25){hit=i;break;}
     }

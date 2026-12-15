@@ -22,8 +22,27 @@ def settings_location():
     return directory / 'settings.json'
 
 
+def _mac_downloader_file(name):
+    canonical = settings_location().parent / name
+    if canonical.is_file():
+        return canonical
+    # Existing styles remain readable during migration; new files use one
+    # explicit macOS settings directory, never a Windows environment override.
+    roots = [Path.home() / 'Library' / 'Application Support' / '剪辑助手']
+    if os.environ.get('LOCALAPPDATA'):
+        roots.append(Path(os.environ['LOCALAPPDATA']))
+    for root in roots:
+        for directory in (root / '下载设置', root / '用户数据' / '下载设置', root / 'ClipAssistant' / 'Downloader'):
+            legacy = directory / name
+            if legacy.is_file():
+                return legacy
+    return canonical
+
+
 def global_template_fallback_path():
     """Store only the shared visual style in writable per-user app data if Documents is blocked."""
+    if sys.platform == 'darwin':
+        return _mac_downloader_file('global-template.json')
     local_app_data = os.environ.get('LOCALAPPDATA')
     if not local_app_data and sys.platform == 'darwin':
         local_app_data = str(Path.home() / 'Library' / 'Application Support' / 'ClipAssistant')
@@ -33,6 +52,8 @@ def global_template_fallback_path():
 
 def canva_page_cache_fallback_path():
     """Store the private page cache in writable per-user data when Documents is protected."""
+    if sys.platform == 'darwin':
+        return _mac_downloader_file('canva-page-audit.json')
     local_app_data = os.environ.get('LOCALAPPDATA')
     if not local_app_data and sys.platform == 'darwin':
         local_app_data = str(Path.home() / 'Library' / 'Application Support' / 'ClipAssistant')

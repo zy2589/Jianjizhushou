@@ -271,20 +271,23 @@ function colorControls() {
           button.textContent = "分析";
         }
       }
-      async function previewDenoise() {
+      $('compareOriginalDenoise')?.addEventListener('click',()=>previewDenoise(true));
+      async function previewDenoise(original=false) {
         if (!state.video) {
           toast("请先导入视频");
           return;
         }
-        ensureDemucsEngine(async () => {
+        const prepare=original===true ? callback=>callback() : ensureDemucsEngine;
+        prepare(async () => {
           const btn = $("previewDenoise");
           btn.disabled = true;
+          $("compareOriginalDenoise").disabled=true;
           btn.textContent = "生成中…";
           try {
             const result = await nativeCall("denoisePreview", {
               path: state.video.path,
               time: timelineToSource(state.currentTime),
-              mode: "deepfilter",
+              mode: original===true ? 'original' : "deepfilter",
               strength: state.denoise.strength ?? 0.85,
               config: { ...state.denoise },
             });
@@ -292,7 +295,7 @@ function colorControls() {
             $("denoiseCompare").src = result.url;
             $("denoiseCompare").dataset.previewActive = "true";
             $("denoiseCompare").style.display = "block";
-            $("denoiseCompare").currentTime = 2;
+            $("denoiseCompare").currentTime = Math.min(2,Math.max(0,timelineToSource(state.currentTime)));
             $("video").muted = true;
             $("denoiseCompare").onended = () => { $("denoiseCompare").dataset.previewActive = "false"; syncPreviewAudio(); };
             await $("denoiseCompare").play();
@@ -300,6 +303,7 @@ function colorControls() {
             toast(e.message);
           } finally {
             btn.disabled = false;
+            $("compareOriginalDenoise").disabled=false;
             btn.textContent = "试听当前片段";
           }
         });
@@ -309,22 +313,25 @@ function colorControls() {
           toast("请先导入视频");
           return;
         }
+        const context=captureAudioProcessingContext();
         ensureDemucsEngine(async () => {
+          if(!context.isCurrent())return toast("工程或参数已改变，请在当前工程重新开始降噪");
           const button = $("applyDenoiseTrack");
           button.disabled = true;
           button.textContent = "正在处理整轨…";
           $("denoiseApplyState").textContent = "正在按当前强度生成整轨 AI 人声降噪…";
           try {
             const media = await nativeCall("applyDenoiseTrack", {
-              projectId: state.projectId,
-              path: state.video.path,
+              projectId: context.projectId,
+              path: context.path,
               mode: "deepfilter",
-              strength: state.denoise.strength ?? 0.85,
-              config: { ...state.denoise },
+              strength: context.data.denoise.strength ?? 0.85,
+              config: { ...context.data.denoise },
             });
+            if(!context.isCurrent())return toast('工程或参数已改变，本次未套用降噪结果');
             state.denoisedAudio = {
               ...media,
-              sourcePath: state.video.path,
+              sourcePath: context.path,
               mode: "deepfilter",
               strength: state.denoise.strength ?? 0.85,
               configSignature: denoiseSettingsSignature(),

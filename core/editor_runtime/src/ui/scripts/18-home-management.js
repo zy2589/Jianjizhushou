@@ -149,14 +149,14 @@
           cacheChoice.checked=categories.caches.count>0;
           cacheChoice.disabled=categories.caches.count===0;
           $('homeCleanupCachesDetail').textContent=categories.caches.count
-            ? categories.caches.count+' 个文件 · '+cleanupSize(categories.caches.bytes)+'（预览、转写、临时、WebView 和 Python 字节码缓存）'
+            ? categories.caches.count+' 个文件 · '+cleanupSize(categories.caches.bytes)+'（超过 24 小时且未被工程引用；预览、转写、临时、WebView 等）'
             : '没有可清理的过期缓存';
           const packageChoice=$('homeCleanupPackages');
           packageChoice.checked=categories.packages.count>0;
           packageChoice.disabled=categories.packages.count===0;
           $('homeCleanupPackagesDetail').textContent=categories.packages.count
             ? categories.packages.count+' 个文件 · '+cleanupSize(categories.packages.bytes)+'（过期发布包和打包/诊断暂存；保留最新发布包与当前发布目录）'
-            : '没有发现旧发布包或打包暂存';
+            : result.scope?.packageScanNote || '已扫描受管目录，未发现可清理的旧包';
           const projectChoice=$('homeCleanupProjects');
           projectChoice.checked=false;
           projectChoice.disabled=projects.length===0;

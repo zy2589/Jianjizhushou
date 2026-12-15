@@ -5,7 +5,12 @@ import crypto from 'node:crypto';
 export function prepareExportDestination(outputPath, inputPath) {
   const output = path.resolve(String(outputPath));
   const source = path.resolve(String(inputPath));
-  const same = process.platform === 'win32' ? output.toLowerCase() === source.toLowerCase() : output === source;
+  const canonical = file => {try{return fs.realpathSync(file);}catch{return file;}};
+  const actualOutput=canonical(output), actualSource=canonical(source);
+  let same = process.platform === 'win32' ? actualOutput.toLowerCase() === actualSource.toLowerCase() : actualOutput === actualSource;
+  // Existing hard links and macOS case aliases may share the same file even
+  // when their path strings differ. Check identity before creating any output.
+  try {const a=fs.statSync(output),b=fs.statSync(source);same ||= a.dev===b.dev&&a.ino===b.ino;}catch{}
   if (same) throw new Error('导出位置与原素材相同，请选择其他文件名，避免覆盖原素材。');
   const directory = path.dirname(output);
   const temporary = path.join(directory, `.export-${crypto.randomUUID()}${path.extname(output) || '.mp4'}`);

@@ -255,6 +255,7 @@
         const obj = timelineObjectFor(type, id);
         if (!obj || selectionIsLocked(type, id) || !playheadInside(obj, time))
           return false;
+        if (["videolayer", "audioasset"].includes(type)) bindLegacyCaptionsToClip(obj,type);
         const originalStart = Number(obj.start || 0);
         const originalSourceStart = Number(obj.sourceStart || 0);
         const sourceRate=editRate(obj,Number(state.audio.speed||1));
@@ -278,6 +279,7 @@
             );
             if (linked && !selectionIsLocked(state.videoLayers.includes(linked) ? "videolayer" : "audioasset", linked.id) && playheadInside(linked, time)) {
               const secondGroup = uid();
+              bindLegacyCaptionsToClip(linked,state.videoLayers.includes(linked)?"videolayer":"audioasset");
               const linkedStart = Number(linked.start || 0);
               const linkedSource = Number(linked.sourceStart || 0);
               const linkedRate=editRate(linked,Number(state.audio.speed||1)),linkedEnd=linkedSource+(linked.end-linkedStart)*linkedRate;
@@ -631,7 +633,7 @@
       }
       function deleteSelected(ripple = false, { record = true } = {}) {
         console.log("[deleteSelected] ripple=", ripple, "selected=", state.selected, "selectedItems=", JSON.stringify(state.selectedItems));
-        if (ripple && timelineGapSelection) {
+        if (ripple && timelineGapSelection && !state.backgroundEdit) {
           const selectedGap = selectedTimelineGapAt(
             timelineGapSelection.trackId,
             (timelineGapSelection.start + timelineGapSelection.end) / 2,

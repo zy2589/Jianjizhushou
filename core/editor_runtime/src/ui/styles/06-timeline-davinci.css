@@ -35,7 +35,7 @@
       .timeline-resizer.dragging::after { background: #aeb7c2; }
       .timelinebar {
         display: grid;
-        grid-template-columns: var(--track-label-width) 5px minmax(0, 1fr);
+        grid-template-columns: var(--side) 5px minmax(0, 1fr);
         border-bottom: 1px solid var(--line);
         background: #181a1c;
         height: 40px;
@@ -125,7 +125,7 @@
       }
       .timelinebody {
         display: grid;
-        grid-template-columns: var(--track-label-width) 5px minmax(0, 1fr);
+        grid-template-columns: var(--side) 5px minmax(0, 1fr);
         min-height: 0;
       }
       .track-resizer {
@@ -234,7 +234,7 @@
         flex: 1;
         min-height: 0;
         overflow-x: auto;
-        overflow-y: hidden;
+        overflow-y: auto;
         position: relative;
         background: #121415;
       }
@@ -571,3 +571,7 @@
         position:absolute; inset:0; width:100%; height:100%; z-index:1; pointer-events:none; opacity:.95;
       }
       .clip.compound-proxy:before { content:"◇"; margin-right:6px; opacity:.9; }
+
+#timelineToolHint { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#trimGestureMode { max-width: 108px; font-size: 11px; }
+@media (max-width: 1500px) { #timelineToolHint { display: none; } }

@@ -128,15 +128,20 @@ export function captionSafeBoxWidth(input = {}) {
 export const KINSOKU_LINE_START_PROHIBITED = /^["”’」』》〉）】〕〗)\]}。，、；：！？…—～.,!?:;-]/u;
 export const KINSOKU_LINE_END_PROHIBITED = /["“‘「『《〈（【〔〖(\[{]$/u;
 
-export const SCRIPTURE_BOOK_PATTERN =
+const ENGLISH_CHINESE_SCRIPTURE_BOOK_PATTERN =
   /^(?:Genesis|Exodus|Leviticus|Numbers|Deuteronomy|Joshua|Judges|Ruth|1\s*Samuel|2\s*Samuel|1\s*Kings|2\s*Kings|1\s*Chronicles|2\s*Chronicles|Ezra|Nehemiah|Esther|Job|Psalms?|Proverbs|Ecclesiastes|Song\s*of\s*Solomon|Isaiah|Jeremiah|Lamentations|Ezekiel|Daniel|Hosea|Joel|Amos|Obadiah|Jonah|Micah|Nahum|Habakkuk|Zephaniah|Haggai|Zechariah|Malachi|Matthew|Mark|Luke|John|Acts|Romans|1\s*Corinthians|2\s*Corinthians|Galatians|Ephesians|Philippians|Colossians|1\s*Thessalonians|2\s*Thessalonians|1\s*Timothy|2\s*Timothy|Titus|Philemon|Hebrews|James|1\s*Peter|2\s*Peter|1\s*John|2\s*John|3\s*John|Jude|Revelation|创世记|出埃及记|利未记|民数记|申命记|约书亚记|士师记|路得记|撒母耳记上|撒母耳记下|列王纪上|列王纪下|历代志上|历代志下|以斯拉记|尼希米记|以斯帖记|约伯记|诗篇|箴言|传道书|雅歌|以赛亚书|耶利米书|耶利米哀歌|以西结书|但以理书|何西阿书|约珥书|阿摩司书|俄巴底亚书|约拿书|弥迦书|那鸿书|哈巴谷书|西番雅书|哈该书|撒迦利亚书|玛拉基书|马太福音|马可福音|路加福音|约翰福音|使徒行传|罗马书|哥林多前书|哥林多后书|加拉太书|以弗所书|腓立比书|歌罗西书|帖撒罗尼迦前书|帖撒罗尼迦后书|提摩太前书|提摩太后书|提多书|腓利门书|希伯来书|雅各书|彼得前书|彼得后书|约翰一书|约翰二书|约翰三书|犹大书|启示录)$/i;
 
-export const CHAPTER_VERSE_PATTERN = /^\d+:\d+(?:-\d+)?$/;
+// Explicit book names protect display boundaries without translating the text.
+const FRENCH_SCRIPTURE_BOOKS = /^(?:(?:[123]\s*)?(?:Samuel|Rois|Chroniques|Corinthiens|Thessaloniciens|Timothée|Pierre|Jean)|Genèse|Exode|Lévitique|Nombres|Deutéronome|Josué|Juges|Ruth|Esdras|Néhémie|Esther|Job|Psaumes?|Proverbes|Ecclésiaste|Cantique(?:\s+des\s+Cantiques)?|Ésaïe|Jérémie|Lamentations|Ézéchiel|Daniel|Osée|Joël|Amos|Abdias|Jonas|Michée|Nahum|Habacuc|Sophonie|Aggée|Zacharie|Malachie|Matthieu|Marc|Luc|Actes|Romains|Galates|Éphésiens|Philippiens|Colossiens|Tite|Philémon|Hébreux|Jacques|Jude|Apocalypse)$/iu;
+const HAITIAN_SCRIPTURE_BOOKS = /^(?:(?:[123]\s*)?(?:Jan|Korentyen|Pyè|Timote|Tesalonisyen)(?:\s+Yo)?|Sòm(?:\s+Yo)?|Matye|Mak|Lik|Travay|Women|Wòm|Galat|Efezyen|Filipyen|Kolosyen|Tit|Filemon|Ebre|Jak|Jid|Revelasyon|Jenèz|Egzòd|Levitik|Nonb|Detewonòm|Jozye|Jij|Rit|Jòb|Pwovèb|Eklezyas|Ezayi|Jeremi|Ezekyèl|Danyèl|Oze|Jowèl|Amòs|Jonas|Miche|Nahoum|Abakouk|Sofoni|Aje|Zakari|Malachi)$/iu;
+export const SCRIPTURE_BOOK_PATTERN = new RegExp(`(?:${ENGLISH_CHINESE_SCRIPTURE_BOOK_PATTERN.source}|${FRENCH_SCRIPTURE_BOOKS.source}|${HAITIAN_SCRIPTURE_BOOKS.source})`, 'iu');
+
+export const CHAPTER_VERSE_PATTERN = /^\d+:\d+(?:[–—-]\d+)?$/;
 
 export function normalizeLanguagePunctuation(text) {
   let str = String(text || "");
   const protectedText = [];
-  str = str.replace(/(?:https?:\/\/|www\.)[^\s<>"“”]+[^\s<>"“”.,!?;:)]|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\b(?:[A-Za-z]\.){2,}|\b[\w-]+\.(?:com|org|net|edu|gov|io|co\.nz)\b(?:\/[^\s,]*)?|\b\d+(?:,\d{3})+(?:\.\d+)?\b|\b\d+\.\d+\b/gi, value => {
+  str = str.replace(/(?:https?:\/\/|www\.)[^\s<>"“”]+[^\s<>"“”.,!?;:)]|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\b(?:[A-Za-z]\.){2,}|\b[\w-]+\.(?:com|org|net|edu|gov|io|co\.nz)\b(?:\/[^\s,]*)?|\b\d+(?:,\d{3})+(?:\.\d+)?\b|\b\d+[.,]\d+\b/gi, value => {
     const key = `\uE000${protectedText.length}\uE001`;
     protectedText.push(value);
     return key;
@@ -200,8 +205,33 @@ export function stripTrailingCaptionPunctuation(text) {
     .trim();
 }
 
+// Find explicit citation spans before wrapping. A citation remains one unit even
+// when its book name arrived as several timed recognition tokens.
+export function scriptureBoundary(items, boundary) {
+  const display = item => String(typeof item === 'string' ? item : item?.display || '').trim();
+  for (let from=Math.max(0,boundary-12);from<boundary;from++) {
+    for (let to=boundary;to<Math.min(items.length,from+16);to++) {
+      const text=items.slice(from,to+1).map(display).join(' ').normalize('NFC')
+        .replace(/(\d)\s*:\s*(\d)/g,'$1:$2').replace(/\s*([–—-])\s*(?=\d)/g,'$1')
+        .replace(/^[“"'(]+|[”"'),.;!?]+$/gu,'');
+      const match=text.match(/^(.+?)\s+(\d+(?::\d+(?:[–—-]\d+)?)?)$/u);
+      if(match && SCRIPTURE_BOOK_PATTERN.test(match[1].replace(/^First\s+/i,"1 ").replace(/^Second\s+/i,"2 ").replace(/^Third\s+/i,"3 ")))return true;
+    }
+  }
+  return false;
+}
+
+export function cohesiveBreak(items, boundary, start) {
+  let point=boundary;
+  while(point>start && shouldCohesionStepBack(items,point,start))point--;
+  // When the protected unit begins this line, let the complete unit fit as a
+  // whole. Never emit an empty line or fall back to splitting its first word.
+  return point===start ? null : point;
+}
+
 export function shouldCohesionStepBack(items, breakPoint, start) {
-  if (breakPoint <= start + 1) return false;
+  if (breakPoint <= start) return false;
+  if (scriptureBoundary(items,breakPoint)) return true;
   const curr = items[breakPoint];
   const prev = items[breakPoint - 1];
   const currDisp = typeof curr === "string" ? curr : (curr?.display || "");
@@ -242,10 +272,8 @@ export function packWordsIntoLines(words = [], style = {}, maxWidth = 860, scale
       scale,
     );
     if (offset > start && candidate > maxWidth) {
-      let breakPoint = offset;
-      while (breakPoint > start + 1 && shouldCohesionStepBack(items, breakPoint, start)) {
-        breakPoint -= 1;
-      }
+      const breakPoint = cohesiveBreak(items, offset, start);
+      if (breakPoint === null) return;
       lines.push({
         startIndex: start,
         endIndex: breakPoint,
@@ -276,10 +304,8 @@ export function wrapCaptionWordList(words = [], style = {}, boxWidth = 860, line
   for (let index = 0; index < displays.length; index += 1) {
     const candidate = estimatedLineWidth(displays.slice(start, index + 1), style, fontSize, scale);
     if (index > start && candidate > maxWidth) {
-      let breakPoint = index;
-      while (breakPoint > start + 1 && shouldCohesionStepBack(displays, breakPoint, start)) {
-        breakPoint -= 1;
-      }
+      const breakPoint = cohesiveBreak(displays, index, start);
+      if (breakPoint === null) continue;
       lines.push(displays.slice(start, breakPoint));
       start = breakPoint;
     }
@@ -415,10 +441,8 @@ export function layoutCaptionPaint(input = {}) {
   let start = 0;
   for (let index = 0; index < items.length; index += 1) {
     if (index > start && lineWidthOf(start, index + 1) > maxWidth) {
-      let breakPoint = index;
-      while (breakPoint > start + 1 && shouldCohesionStepBack(items, breakPoint, start)) {
-        breakPoint -= 1;
-      }
+      const breakPoint = cohesiveBreak(items, index, start);
+      if (breakPoint === null) continue;
       ranges.push([start, breakPoint]);
       start = breakPoint;
     }

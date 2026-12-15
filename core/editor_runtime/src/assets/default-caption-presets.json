@@ -52,7 +52,7 @@
     "name": "常用-绿背景-黄高亮",
     "style": {
       "fontFamily": "Helvetica",
-      "fontSize": 70,
+      "fontSize": 65,
       "fontWeight": 700,
       "fontItalic": false,
       "fontUnderline": false,
@@ -148,7 +148,7 @@
     "name": "常用-黑背景-黄高亮",
     "style": {
       "fontFamily": "Helvetica",
-      "fontSize": 70,
+      "fontSize": 65,
       "fontWeight": 700,
       "fontItalic": false,
       "fontUnderline": false,

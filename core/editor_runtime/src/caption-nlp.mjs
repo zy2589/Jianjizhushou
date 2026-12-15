@@ -1,5 +1,5 @@
 import { displayWords, normalizeWord } from "./alignment.mjs";
-import { antigravityReviewReady, completeAntigravityReview } from "./ai-settings.mjs";
+import { antigravityReviewReady, completeAntigravityReview, loadReviewSettings } from "./ai-settings.mjs";
 
 const PUNCTUATION = new Set(["", ",", "，", "。", ".", "?", "？", "!", "！", ";", "；", ":", "：", "、", "…"]);
 const CLOSING_MARKS = /["”」』》〉）】〕〗)\]}'"]*$/u;
@@ -67,7 +67,8 @@ export async function applyNlpPunctuation(words = [], language = "auto", { signa
   if (!flat.length) return { words, applied: false, reason: "no-words" };
 
   const changes = new Map();
-  const total = Math.ceil(flat.length / CORE_WORDS);
+  const batchWords = loadReviewSettings().provider === "apple-local" ? 64 : CORE_WORDS;
+  const total = Math.ceil(flat.length / batchWords);
   const responseSchema = {
     type: "object",
     properties: {
@@ -85,8 +86,8 @@ export async function applyNlpPunctuation(words = [], language = "auto", { signa
 
   for (let batch = 0; batch < total; batch += 1) {
     if (signal?.aborted) throw new Error("cancelled");
-    const start = batch * CORE_WORDS;
-    const end = Math.min(flat.length, start + CORE_WORDS);
+    const start = batch * batchWords;
+    const end = Math.min(flat.length, start + batchWords);
     const contextStart = Math.max(0, start - CONTEXT_WORDS);
     const contextEnd = Math.min(flat.length, end + CONTEXT_WORDS);
     const tokens = [];

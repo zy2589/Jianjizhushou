@@ -1,7 +1,9 @@
 import path from 'node:path';
 import os from 'node:os';
 export function applicationRoot() {
-  return process.env.CLIPASSIST_STORAGE_ROOT || path.join(
+  if (process.env.CLIPASSIST_STORAGE_ROOT) return process.env.CLIPASSIST_STORAGE_ROOT;
+  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support', '剪辑助手', '用户数据');
+  return path.join(
     process.env.USERPROFILE || os.homedir(),
     'Documents', 'ChatGPT', '剪辑助手', '用户数据',
   );

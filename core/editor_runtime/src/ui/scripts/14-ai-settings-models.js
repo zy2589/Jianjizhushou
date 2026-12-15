@@ -1,3 +1,12 @@
+      async function saveActiveProjectSpeechSettings(input) {
+        const result = await window.native.saveSpeechSettings(input);
+        const settings = unwrap(result);
+        if (state.editorActive) {
+          state.projectSpeechSettings = {engine:settings.engine,localModel:settings.localModel,speechLanguage:settings.speechLanguage};
+          queueAutosave();
+        }
+        return result;
+      }
 function filterSpeechLanguageList(query, languages) {
         const q = String(query || "").trim().toLowerCase();
         const list = Array.isArray(languages) ? languages : [];
@@ -11,7 +20,7 @@ function filterSpeechLanguageList(query, languages) {
       }
       function speechLanguageLabel(id) {
         const item = speechLanguageCatalog.find((entry) => entry.id === id);
-        return item ? item.label : "英语（默认）";
+        return item ? item.label : id === "en" ? "英语（默认）" : id || "自动检测";
       }
       function closeSpeechLanguageCombo() {
         $("speechLanguageCombo")?.classList.remove("open");
@@ -56,7 +65,8 @@ function filterSpeechLanguageList(query, languages) {
             .map((item) => new Option(`${item.label} · ${item.english || item.id}`, item.id)),
         ];
         select.replaceChildren(...options);
-        select.value = selected === "en" || selected === "auto" || speechLanguageCatalog.some((item) => item.id === selected) ? selected : "en";
+        if (!options.some(option => option.value === selected)) select.appendChild(new Option(`工程语种 · ${selected}`, selected));
+        select.value = selected;
       }
       async function checkModel() {
         try {
@@ -65,7 +75,7 @@ function filterSpeechLanguageList(query, languages) {
           if ($("speechEngine")) $("speechEngine").value = engine;
           speechLanguageCatalog = Array.isArray(s.speechLanguages) ? s.speechLanguages : [];
           renderManuscriptLanguageOptions(state.manuscriptLanguage || "en");
-          const selectedLanguage = s.speechLanguage || "en";
+          const selectedLanguage = state.editorActive ? state.manuscriptLanguage || s.speechLanguage || "en" : s.speechLanguage || "en";
           renderSpeechLanguageOptions(
             selectedLanguage,
             $("speechLanguageSearch")?.value || "",
@@ -97,10 +107,12 @@ function filterSpeechLanguageList(query, languages) {
               ? `${localSpec.label} 只适合英语。识别其他语言请改用 Turbo 或 Large v3。`
               : localSpec.hint || "";
           }
-          if ($("downloadLocalModel"))
-            $("downloadLocalModel").textContent = s.localInstalled
+          if ($("downloadLocalModel")) {
+            $("downloadLocalModel").disabled = !!localSpec?.bundledOnly;
+            $("downloadLocalModel").textContent = localSpec?.bundledOnly ? "海地语模型已随版本提供" : s.localInstalled
               ? `重新下载（${localSpec?.sizeLabel || ""}）`
               : `下载这个模型（${localSpec?.sizeLabel || ""}）`;
+          }
           if ($("speechEngineHint")) {
             $("speechEngineHint").textContent = geminiOn
               ? "Gemini 听写使用 Gemini API Key 或 Vertex 凭证，独立于文稿纠正提供方；服务繁忙时会自动重试并切换备用 Flash 模型。只上传音频，时间戳由模型估算。专有名词会按常用写法大写。"
@@ -109,7 +121,7 @@ function filterSpeechLanguageList(query, languages) {
                 : assemblyaiOn
                   ? "AssemblyAI 优先使用 STT-3.7，自动回退 Universal-2；支持多语种词级时间戳，音频会上传到云端。"
                   : localOn
-                  ? "本机 Whisper，不上传音频。有独显会更快。默认用 Turbo Q5。"
+                  ? localSpec?.haitianOnly ? "海地语专用识别，离线运行。模型独立于原有 Whisper；不确定项保留复听标签。" : "本机 Whisper，不上传音频。可选择质量优先或快速模型。"
                   : "Groq 用 Whisper 听写。纠正可用 Gemini API、Vertex 或 Antigravity CLI。";
           }
           const groqHint = s.groq?.hint ? `（${s.groq.hint}）` : "";
@@ -158,6 +170,8 @@ function filterSpeechLanguageList(query, languages) {
         if ($("antigravitySettings")) $("antigravitySettings").style.display = provider === "antigravity" ? "block" : "none";
       }
       function applyReviewModelList(settings) {
+        const local = ["whisper-local", "apple-local"].includes(settings.provider);
+        $("refreshGeminiModels").textContent = local ? "检查本地组件" : "拉取最新";
         $("reviewModel").innerHTML = (settings.models || [])
           .map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.label)}</option>`)
           .join("");
@@ -172,7 +186,13 @@ function filterSpeechLanguageList(query, languages) {
         }
         const source = settings.modelSource || "fallback";
         const provider = $("reviewProvider").value;
-        if (provider === "antigravity") {
+        if (provider === "whisper-local") {
+          $("geminiModelHint").textContent = (settings.localWhisperStatus?.reason || "重新听疑点附近音频，提供候选文字供人工确认。") + " 不会自动删改字幕。";
+        } else if (provider === "apple-local") {
+          $("geminiModelHint").textContent = settings.appleLocalStatus?.available
+            ? "使用此 Mac 的 Apple Intelligence 处理文案，无需 API Key 或 Google 登录。请人工核对纠错建议。"
+            : settings.appleLocalStatus?.reason || "需要 macOS 26 或更新版本，并启用 Apple Intelligence。";
+        } else if (provider === "antigravity") {
           if (source === "live") {
             $("geminiModelHint").textContent = "已从本机 agy models 拉取 Gemini 套餐可用模型。";
           } else if (source === "cache") {
@@ -189,6 +209,12 @@ function filterSpeechLanguageList(query, languages) {
         }
       }
       function applyAntigravityHint(settings) {
+        if ($("antigravityBrowserProfile")) {
+          $("antigravityBrowserField").hidden=!/Mac/.test(navigator.platform);
+          const select=$("antigravityBrowserProfile");
+          select.replaceChildren(new Option("系统默认浏览器", ""), ...(settings.antigravityBrowserProfiles||[]).map(row=>new Option(row.label,row.id)));
+          select.value=settings.antigravityBrowserProfile||"";
+        }
         if ($("antigravityPath")) {
           $("antigravityPath").value = settings.antigravityPath || settings.antigravityCli || "";
         }
@@ -196,11 +222,12 @@ function filterSpeechLanguageList(query, languages) {
           $("antigravityHint").textContent = settings.antigravityHint || "";
           const state = settings.antigravityState || (settings.antigravityReady ? "installed" : "missing");
           $("antigravityHint").className =
-            state === "ready" ? "status good" : state === "error" ? "status error" : "status warn";
+            (state === "ready" || state === "signed-in") ? "status good" : state === "error" ? "status error" : "status warn";
         }
       }
       async function fillReviewSettings(preset) {
-        const settings = preset || unwrap(await window.native.reviewSettings());
+        let settings = preset || unwrap(await window.native.reviewSettings());
+        if (["whisper-local", "apple-local"].includes(settings.provider)) settings = unwrap(await window.native.refreshGeminiModels());
         const defaults = unwrap(await window.native.defaultReviewPrompts());
         $("reviewProvider").value = settings.provider || "gemini";
         applyReviewModelList(settings);
@@ -222,12 +249,32 @@ function filterSpeechLanguageList(query, languages) {
       async function refreshGeminiModels() {
         if ($("geminiModelHint")) {
           $("geminiModelHint").textContent =
-            $("reviewProvider")?.value === "antigravity"
+            ["whisper-local", "apple-local"].includes($("reviewProvider")?.value)
+              ? "正在检查本地组件和模型…"
+              : $("reviewProvider")?.value === "antigravity"
               ? "正在从本机 agy 拉取模型…"
               : "正在从 Google 拉取最新模型…";
         }
-        const settings = unwrap(await window.native.refreshGeminiModels());
+        let settings;
+        try {
+          await persistReviewSettings();
+          settings = unwrap(await window.native.refreshGeminiModels());
+        } catch (error) {
+          $("geminiModelHint").textContent = error.message;
+          toast(error.message);
+          return;
+        }
         applyReviewModelList(settings);
+        if (settings.modelError) {
+          $("geminiModelHint").textContent = settings.modelError;
+          toast(settings.modelError);
+          return;
+        }
+        if (settings.modelSource === "local") {
+          const status = settings.provider === "apple-local" ? settings.appleLocalStatus : settings.localWhisperStatus;
+          toast(status?.available ? "本地组件和模型已就绪" : status?.reason || "请检查本地组件和模型");
+          return;
+        }
         toast(
           settings.modelSource === "live"
             ? settings.provider === "antigravity"
@@ -253,6 +300,7 @@ function filterSpeechLanguageList(query, languages) {
             vertexProject: $("vertexProject").value,
             vertexLocation: $("vertexLocation").value,
             antigravityPath: $("antigravityPath")?.value || "",
+            antigravityBrowserProfile: $("antigravityBrowserProfile")?.value || "",
             promptStrict: $("promptStrict").value,
             promptNatural: $("promptNatural").value,
           }),
@@ -434,6 +482,10 @@ function filterSpeechLanguageList(query, languages) {
             await new Promise((r) => setTimeout(r, 600));
             const s = unwrap(await window.native.scriptAnalysisStatus(jobId));
             assertAutoCaptionContext(matchContext);
+            if (s.state === "finalizing") btn.textContent = "正在复核并生成字幕…";
+            else if (s.state === "punctuating") btn.textContent = "正在整理字幕标点…";
+            else if (s.state === "transcribing") btn.textContent = "正在听写音频…";
+            else if (s.state === "extracting") btn.textContent = "正在提取音频…";
             $("modelProgress").firstElementChild.style.width =
               `${s.progress * 100}%`;
             if (s.state === "completed") {
@@ -470,6 +522,7 @@ function filterSpeechLanguageList(query, languages) {
               renderAll();
               const featureNotes = [];
               if (s.result.vadWarning) featureNotes.push(`本地 VAD 失败，已改用完整音频：${s.result.vadWarning}`);
+              if (s.result.transcriptionWarning) featureNotes.push(s.result.transcriptionWarning);
               if (s.result.aiPunctuationWarning) featureNotes.push(`Antigravity 标点失败，已回退规则断句：${s.result.aiPunctuationWarning}`);
               else if (s.result.aiPunctuationApplied) featureNotes.push("已完成 Antigravity 智能标点");
               const featureNote = featureNotes.length ? `；${featureNotes.join("；")}` : "";

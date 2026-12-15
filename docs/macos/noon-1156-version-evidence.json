@@ -1,0 +1,61 @@
+{
+  "date": "2026-12-14",
+  "timeZone": "Pacific/Auckland",
+  "targetWindow": "11:56–12:00",
+  "likelyVersion": "0.1.8",
+  "revision": "20261214-language-rules-defaults-shared-divider",
+  "installedAt": "2026-12-14T11:29:31+13:00",
+  "supersededAt": "2026-12-14T14:08:53+13:00",
+  "backup": "/Users/lucas/Documents/ChatGPT/剪辑助手/.build/localmac/install-backups/20261214-haitian-specialist-5ac6354e/剪辑助手.app",
+  "release": "/Users/lucas/Documents/ChatGPT/剪辑助手/.build/localmac/installation-20261214-language-defaults-divider/剪辑助手.app",
+  "files": [
+    {
+      "file": "ui.html",
+      "backupMatchesRelease": true,
+      "matchesCurrent": false,
+      "sha256": "f0948ba0840204f21a5f0848b599b465542a064503294a17e96c50aed374db35"
+    },
+    {
+      "file": "ui/scripts/05-stage-objects.js",
+      "backupMatchesRelease": true,
+      "matchesCurrent": false,
+      "sha256": "c2b72460a3407a33abfce2c915778f833539bc9bf90dc2a185e56c450e3d6f0e"
+    },
+    {
+      "file": "ui/scripts/12-playback-engine.js",
+      "backupMatchesRelease": true,
+      "matchesCurrent": false,
+      "sha256": "e09dccb7575e3fc2c1f602fb9fbfc92eb54cb7d6b9fbea784b8ab62c651e2399"
+    },
+    {
+      "file": "ui/scripts/13-pause-cut-split.js",
+      "backupMatchesRelease": true,
+      "matchesCurrent": false,
+      "sha256": "b1d045e068461f57f108f06b8685d63ce5a3695f8921063be8fc0b263647ade1"
+    },
+    {
+      "file": "ui/scripts/17-project-export-resolve.js",
+      "backupMatchesRelease": true,
+      "matchesCurrent": false,
+      "sha256": "f5553dfb44a22f4c27a6de4fc7aaf0ea4d6e76f2849f5c419c3ac3de69b4b915"
+    },
+    {
+      "file": "ui/scripts/18-timeline-gestures-commands.js",
+      "backupMatchesRelease": true,
+      "matchesCurrent": false,
+      "sha256": "303a7b020d104c47d3d875c84c57ac2bdf23f012b5930279ba7183a15f90c184"
+    },
+    {
+      "file": "ui/scripts/26-clip-editing.js",
+      "backupMatchesRelease": true,
+      "matchesCurrent": false,
+      "sha256": "fb38204a1fa767a7d1bef6aea80c0de642279218aab7ae3bb2a6e0640cfa387a"
+    },
+    {
+      "file": "media/render.mjs",
+      "backupMatchesRelease": true,
+      "matchesCurrent": true,
+      "sha256": "441ca5f22e49d58f0db37130e929c1ae6a7d1d1927e0756914063edb9acd2d06"
+    }
+  ]
+}

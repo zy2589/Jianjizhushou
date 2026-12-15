@@ -1,9 +1,11 @@
+import {haitianWordKey} from "./language-specific.mjs";
 import {displayWords,normalizeWord} from './engine.mjs';
 
 // Re-listen without reference text: repeated speech can be omitted by ASR even
 // when every manuscript word already has a match. Never fill gaps from text.
-export async function recoverUntranscribedGaps({segments,duration,transcribe,sourceClips,maxChecks=24}) {
+export async function recoverUntranscribedGaps({segments,duration,transcribe,sourceClips,maxChecks=24,language="en"}) {
   if(typeof transcribe!=='function')return segments;
+  const normalize=language==='en'?normalizeWord:haitianWordKey;
   const original=segments.map(s=>({...s})).sort((a,b)=>a.start-b.start),result=original.map(s=>({...s}));
   const gaps=[];
   for(let i=1;i<original.length;i++) {
@@ -41,11 +43,11 @@ export async function recoverUntranscribedGaps({segments,duration,transcribe,sou
         .filter(s=>(s.start+s.end)/2>=Math.max(left.start+.04,left.end-.3) && (s.start+s.end)/2<right.start+.05)
         .sort((a,b)=>a.start-b.start||a.end-b.end);
       for(const word of fresh) {
-        const norm=normalizeWord(word.text);
-        const nearDuplicate=result.some(s=>normalizeWord(s.text)===norm && Math.abs((s.start+s.end-word.start-word.end)/2)<.35);
+        const norm=normalize(word.text);
+        const nearDuplicate=result.some(s=>normalize(s.text)===norm && Math.abs((s.start+s.end-word.start-word.end)/2)<.35);
         if(nearDuplicate)continue;
         const overlaps=result.filter(s=>s.start<word.end && s.end>word.start);
-        if(overlaps.some(s=>normalizeWord(s.text)===norm))continue;
+        if(overlaps.some(s=>normalize(s.text)===norm))continue;
         // Only the two boundary words may have overestimated timestamps. Preserve
         // their text, shortening a boundary only when enough of it still remains.
         if(overlaps.some(s=>!(s.start===left.start || s.start===right.start) ||

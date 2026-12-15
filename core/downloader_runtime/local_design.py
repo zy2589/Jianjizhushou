@@ -7,6 +7,7 @@ from datetime import datetime
 import os
 import re
 import unicodedata
+from title_text import clean_title_text
 import sys
 from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor
@@ -108,10 +109,24 @@ def normalize_manual_title_lines(title, lines):
     return result
 
 
+def readable_font(text, path):
+    if sys.platform == 'darwin':
+        if re.search(r'[\u3400-\u9fff\uf900-\ufaff]', text):
+            for candidate in ('/System/Library/Fonts/STHeiti Medium.ttc','/System/Library/Fonts/PingFang.ttc'):
+                if Path(candidate).is_file():
+                    return candidate
+        if path and not Path(path).is_file():
+            bundled=Path(__file__).parent/'fonts'/str(path).replace('\\','/').split('/')[-1]
+            return str(bundled) if bundled.is_file() else None
+    return path
+
+
 def replace_title(template, title, language=None):
     source_title=str(title)
-    title = unicodedata.normalize('NFKC',source_title).translate(str.maketrans({'“':'"','”':'"','‘':"'",'’':"'",'—':'-','–':'-'}))
+    active_language=language or template.get('template_language','auto')
+    title = clean_title_text(source_title,active_language)
     design = copy.deepcopy(template)
+    design["font_path"]=readable_font(title,design.get("font_path"))
     if language:
         design['template_language']=language
     original = design.get('lines') or [{'size':52,'bold':True}]
@@ -135,7 +150,13 @@ def replace_title(template, title, language=None):
     exact_layout=bool(design.get('layout_exact'))
     manual_lines=design.get('manual_title_lines')
     if manual_lines is not None:
-        values=normalize_manual_title_lines(source_title,manual_lines)
+        manual_lines=clean_title_text('\n'.join(str(line) for line in manual_lines),active_language).splitlines()
+    saved_lines=[''.join(run.get('text','') for run in line.get('runs',[])) for line in original]
+    if manual_lines is not None:
+        values=normalize_manual_title_lines(title,manual_lines)
+    elif (not exact_layout and design.get('layout','自动')=='自动' and title.strip()
+          and ' '.join(title.split())==' '.join(' '.join(saved_lines).split())):
+        values=saved_lines
     else:
         active_language=language or design.get('template_language','en')
         values = fit_title_lines(title,requested,lambda value:measure_line(value,0),language=active_language)
@@ -269,6 +290,9 @@ def font(size, bold=True, path=None, sans=False):
 
 
 def balanced_lines(text, count, measure, language='en'):
+    if re.fullmatch(r'[㐀-鿿，。！？、：；「」《》]+',text):
+        width=(len(text)+count-1)//count
+        return [text[i:i+width] for i in range(0,len(text),width)]
     raw_words=text.split()
     words=[];index=0
     while index<len(raw_words):
@@ -327,11 +351,16 @@ def fit_title_lines(text, minimum, measure, max_width=AUTO_TITLE_MAX_WIDTH, lang
 
 
 def render(design, green_preview=False, output_size='1080x1920'):
-    """Render at double scale before reducing so letters and plate edges stay smooth."""
+    """Render at high resolution before reducing so letters and plate edges stay smooth."""
+    design=dict(design)
+    for key, value in [('font_path',''.join(r['text'] for line in design.get('lines',[]) for r in line['runs'])),('footer_font_path',design.get('footer',''))]:
+        design[key]=readable_font(value,design.get(key))
     output_dimensions={'1080x1920':(1080,1920),'1440x2560':(1440,2560)}.get(output_size,output_size)
-    scale=2
     dark=design.get('theme')=='黑天'
-    normal='#ffffff' if dark else '#000000';highlight='#ffd43b' if dark else ORANGE
+    # Average exactly 3x3 samples per output pixel on dark plates.
+    # Negative lobes of Lanczos create light fringes around bright strokes.
+    scale=(4 if int(output_dimensions[0])==1440 else 3) if dark else 2
+    normal='#f4f4f4' if dark else '#000000';highlight='#f8ce39' if dark else ORANGE
     # Template 1's day/night selection owns the plate color. Older saved
     # template styles may carry a black plate from the former single-theme
     # renderer, so never let that stale color override the selected theme.
@@ -406,7 +435,7 @@ def render(design, green_preview=False, output_size='1080x1920'):
                 rgb=(255,255,255) if not dark else (0,0,0)
             try:plate_alpha=max(0,min(100,int(design.get('plate_alpha',100))))
             except (TypeError,ValueError):plate_alpha=100
-            image.paste(Image.new('RGBA',image.size,(*rgb,round(255*plate_alpha/100))),(0,0),mask)
+            image.paste((*rgb,round(255*plate_alpha/100)),(0,0,*image.size),mask)
             try:border_width=max(0,min(16,int(design.get('plate_border_width',0))))*scale
             except (TypeError,ValueError):border_width=0
             if border_width:
@@ -428,6 +457,7 @@ def render(design, green_preview=False, output_size='1080x1920'):
         if not text.strip():continue
         # Keep logical font sizes here; paint() applies the 2x supersampling once.
         role=footer_roles[index] if index<len(footer_roles) else ''
+        if text.strip()==design.get('phone') or text.strip().startswith('+') and re.fullmatch(r'\+[\d ()-]+',text.strip()):role='phone'
         size=design.get('phone_size',68) if role=='phone' or re.search(r'\d{3}',text) else design.get('link_size',48) if role=='cta' or text.strip()=='LINK IN MY BIO' else design.get('footer_size',38)
         try:
             auto_spans=list(footer_auto_highlights.get(str(index),[]))
@@ -448,7 +478,7 @@ def render(design, green_preview=False, output_size='1080x1920'):
             else:runs.append(dict(text=char,**spec))
         rows.append((runs,size,True))
     paint(rows,1425*scale,True)
-    image=image.resize(tuple(map(int,output_dimensions)),Image.Resampling.LANCZOS)
+    image=image.resize(tuple(map(int,output_dimensions)),Image.Resampling.BOX if dark else Image.Resampling.LANCZOS)
     return image
 
 

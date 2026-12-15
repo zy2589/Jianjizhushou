@@ -17,7 +17,7 @@ import { mediaBinary, supportRoot, estimateSpawnCommandLength, WINDOWS_SPAWN_SAF
 
 const execFileAsync = promisify(execFile);
 
-function resolveFontFile(style = {}) {
+export function resolveFontFile(style = {}) {
   const candidates = [style.fontFile, ...fallbackFontFiles()];
   const direct = candidates.find(
     (candidate) => candidate && fs.existsSync(candidate),
@@ -101,7 +101,7 @@ export function animatedPosition(item, axis, base, distance = 180) {
   return additions.length ? `${base}+${additions.join("+")}` : base;
 }
 
-function animatedAlpha(item, baseOpacity = 1) {
+export function animatedAlpha(item, baseOpacity = 1) {
   const enter = animationIntensity(item, "enter"),
     exit = animationIntensity(item, "exit");
   if (enter === "0" && exit === "0")
@@ -109,12 +109,12 @@ function animatedAlpha(item, baseOpacity = 1) {
   return `${Math.max(0, Math.min(1, Number(baseOpacity ?? 1))).toFixed(3)}*(1-max(${enter},${exit}))`;
 }
 
-function spacedText(value, wordSpacing = 0) {
+export function spacedText(value, wordSpacing = 0) {
   const count = Math.max(1, Math.min(8, 1 + Math.round(Number(wordSpacing || 0) / 6)));
   return String(value || "").replace(/ /g, " ".repeat(count));
 }
 
-function casedText(value, mode = "none") {
+export function casedText(value, mode = "none") {
   const text = String(value || "");
   if (mode === "upper") return text.toUpperCase();
   if (mode === "lower") return text.toLowerCase();
@@ -614,7 +614,7 @@ function rasterEnterAnimation(style = {}) {
   return "";
 }
 
-function prepareSharedCaptionRaster(config) {
+export function prepareSharedCaptionRaster(config) {
   if (!process.env.CLIPASSIST_APP_EXECUTABLE) return false;
   if (!(config.captions || []).length) return false;
   const style = config.captions[0]?.style || {};
@@ -990,7 +990,7 @@ export function customCaptionPresets() {
   ensureCaptionPresetsSeeded();
   try {
     const value = JSON.parse(fs.readFileSync(captionPresetsPath(), "utf8"));
-    return Array.isArray(value) ? value.slice(0, 100).filter(p => p && typeof p === "object").map(p => ({...p,style:sanitizePresetStyle(p.style)})) : [];
+    return Array.isArray(value) ? value.slice(0, 100).filter(p => p && typeof p === "object").map(p => ({...p,style:{...sanitizePresetStyle(p.style),fontSize:65}})) : [];
   } catch {
     return [];
   }

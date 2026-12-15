@@ -1,3 +1,4 @@
+import {projectCreationLanguage,defaultProjectSpeechSettings} from "./project-speech-policy.mjs";
 import {readLargeJson,writeLargeJson} from './large-json-file.mjs';
 import fs from "node:fs";
 import path from "node:path";
@@ -113,6 +114,9 @@ export function createProject(input = {}) {
     updatedAt: now,
     data: {
       ...(input.data && typeof input.data === "object" ? input.data : {}),
+      creationLanguage: projectCreationLanguage(input.data),
+      manuscriptLanguage: projectCreationLanguage(input.data),
+      projectSpeechSettings: input.data?.projectSpeechSettings || defaultProjectSpeechSettings(projectCreationLanguage(input.data)),
       projectId: id,
       projectName: name,
       ratio,
@@ -142,6 +146,9 @@ export function saveProjectSnapshot(input = {}) {
   } catch(error) {
     if(error.code!=='ENOENT')throw new Error('现有工程无法完整读取，已停止保存以保护原文件：'+error.message);
   }
+  const revision = Number.isSafeInteger(previous.revision) && previous.revision >= 0 ? previous.revision : 0;
+  if (input.expectedRevision !== undefined && Number(input.expectedRevision) !== revision)
+    throw Object.assign(new Error('工程在后台处理期间已更新，已停止写入以保留较新的修改。'),{code:'PROJECT_CHANGED'});
   const now = new Date().toISOString();
   const data = { ...(input.data || {}), projectId: id };
   const workspaceMode = normalizeWorkspaceMode(previous.workspaceMode || input.workspaceMode || (path.dirname(directory) === projectsRoot("splice") ? "splice" : "edit"));
@@ -163,6 +170,7 @@ export function saveProjectSnapshot(input = {}) {
         .slice(0, 80) || "未命名工程",
     createdAt: previous.createdAt || input.createdAt || now,
     updatedAt: now,
+    revision: revision + 1,
     ratio: data.ratio === "16:9" ? "16:9" : "9:16",
     thumbnailPath:
       data.projectCoverPath && fs.existsSync(data.projectCoverPath)
@@ -173,8 +181,14 @@ export function saveProjectSnapshot(input = {}) {
   };
   archivePreviousSnapshot(id, previous);
   const temporary = path.join(directory, `.project-${crypto.randomUUID()}.tmp`);
-  writeLargeJson(temporary, project);
-  fs.renameSync(temporary, projectFile(id));
+  try {
+    writeLargeJson(temporary, project);
+    fs.renameSync(temporary, projectFile(id));
+  } finally {
+    // A failed write/rename must preserve the previous project and avoid
+    // accumulating partial snapshots on subsequent autosave retries.
+    try { fs.unlinkSync(temporary); } catch {}
+  }
   try { writeProjectMetadata(directory, project); } catch {}
   return project;
 }
@@ -300,7 +314,8 @@ function removeProjectTrashInBackground(directory) {
     workerData: { projectId: match[1], directory, root: supportRoot() },
     execArgv: process.execArgv.filter(arg => !arg.startsWith("--input-type")),
   });
-  worker.on("error", () => {});
+  worker.on("message", report => console.info("PROJECT_CACHE_CLEANUP",path.basename(directory),JSON.stringify(report)));
+  worker.on("error", error => console.warn("PROJECT_CACHE_CLEANUP_FAILED",error.message));
   worker.on("exit", () => projectTrashCleanupJobs.delete(directory));
   worker.unref();
 }
@@ -373,27 +388,47 @@ export function resetProject(id, options = {}) {
   const current = loadProject(id);
   const directory = projectDirectory(id);
   const media = path.join(directory, "media");
+  let archivedMedia = null;
   if (fs.existsSync(media)) {
     const history = path.join(directory, "reset-history");
     fs.mkdirSync(history, { recursive: true, mode: 0o700 });
-    fs.renameSync(media, path.join(history, String(Date.now())));
+    archivedMedia = path.join(history, `${Date.now()}-${crypto.randomUUID()}`);
+    fs.renameSync(media, archivedMedia);
   }
-  fs.mkdirSync(media, { recursive: true, mode: 0o700 });
-  const preservedScript = options?.preserveScript === true
-    ? String(current.data?.script || current.data?.autoCaptionScript || "")
-    : undefined;
-  return saveProjectSnapshot({
-    projectId: id,
-    projectName: current.name,
-    data: {
+  try {
+    fs.mkdirSync(media, { recursive: true, mode: 0o700 });
+    const preservedScript = options?.preserveScript === true
+      ? String(current.data?.script || current.data?.autoCaptionScript || "")
+      : undefined;
+    return saveProjectSnapshot({
       projectId: id,
       projectName: current.name,
-      ratio: current.data?.ratio === "16:9" ? "16:9" : "9:16",
-      width: current.data?.ratio === "16:9" ? 1920 : 1080,
-      height: current.data?.ratio === "16:9" ? 1080 : 1920,
-      ...(preservedScript !== undefined ? {script: preservedScript} : {}),
-    },
-  });
+      data: {
+        creationLanguage: projectCreationLanguage(current.data),
+        manuscriptLanguage: projectCreationLanguage(current.data),
+        projectSpeechSettings: defaultProjectSpeechSettings(projectCreationLanguage(current.data)),
+        projectId: id,
+        projectName: current.name,
+        ratio: current.data?.ratio === "16:9" ? "16:9" : "9:16",
+        width: current.data?.ratio === "16:9" ? 1920 : 1080,
+        height: current.data?.ratio === "16:9" ? 1080 : 1920,
+        ...(preservedScript !== undefined ? {script: preservedScript} : {}),
+      },
+    });
+  } catch (error) {
+    if (archivedMedia) {
+      try {
+        // Only remove the empty replacement directory. Never recursively
+        // delete media when rolling back an unsuccessful reset.
+        if (fs.existsSync(media)) fs.rmdirSync(media);
+        fs.renameSync(archivedMedia, media);
+      } catch (rollbackError) {
+        throw Object.assign(new Error(`工程重置未完成，素材恢复失败。素材保留在：${archivedMedia}（${rollbackError.message}）`),
+          {code:'PROJECT_RESET_ROLLBACK_FAILED',cause:error});
+      }
+    }
+    throw error;
+  }
 }
 
 function inside(parent, child) {

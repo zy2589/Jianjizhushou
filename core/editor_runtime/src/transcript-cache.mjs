@@ -1,3 +1,4 @@
+import {recordGeneratedCache} from './generated-cache-index.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -14,10 +15,11 @@ export function readTranscriptCache(root,key) {
     return record.key===key && Array.isArray(record.segments) && record.segments.length && record.segments.every(s=>typeof s.text==='string' && Number.isFinite(s.start) && Number.isFinite(s.end) && s.end>s.start) ? record : null;
   } catch {return null;}
 }
-export function writeTranscriptCache(root,key,segments,fallbackText='',model='') {
+export function writeTranscriptCache(root,key,segments,fallbackText='',model='',sourcePath='') {
   if(!key || !segments?.length)return;
   const directory=path.join(root,'transcript-cache');fs.mkdirSync(directory,{recursive:true});
   const target=path.join(directory,key+'.json'),temporary=target+'.'+crypto.randomUUID()+'.tmp';
+  if(sourcePath)recordGeneratedCache(root,target,[sourcePath]);
   try {fs.writeFileSync(temporary,JSON.stringify({key,segments,fallbackText,...(model?{model}: {})}));fs.renameSync(temporary,target);}
   finally {try{fs.unlinkSync(temporary);}catch{}}
 }
