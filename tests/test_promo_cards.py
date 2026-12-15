@@ -10,10 +10,16 @@ import page_cache
 
 class PromoCardTests(unittest.TestCase):
     def setUp(self):
-        defaults = ROOT / 'macos/templates'
-        data = json.loads((defaults / 'canva-page-audit.json').read_text(encoding='utf8'))
-        self.pages = {p['page_number']: p for p in data['pages']}
-        self.style = json.loads((defaults / 'global-template.json').read_text(encoding='utf8'))
+        # Synthetic contacts/templates: clean CI must never depend on local Canva data.
+        def page(number, language, text, local_style=None):
+            return {'page_number':number,'template_language':language,
+                    'text_elements':[{'type':'TEXT','role':'LOCAL_FOOTER','text':text}],
+                    'local_style':local_style or {}}
+        self.pages = {
+            1:page(1,'en','Message us on Whats/App at\n+1(202)555-0100\nto join our FREE online Bible study.\nLINK IN MY BIO'),
+            2:page(2,'fr','Écrivez-nous sur Whats/App au\n+33 6 39 98 00 00\nÉtude biblique en ligne GRATUITE\nLIEN DANS MA BIO',{'phone_size':91}),
+        }
+        self.style = json.loads((ROOT/'macos/defaults/global-template.json').read_text(encoding='utf8'))
 
     def card(self, language, phone):
         return page_cache.row_design(self.pages, 1, language, '白天', '自动', self.style, phone)
