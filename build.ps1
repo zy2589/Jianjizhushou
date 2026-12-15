@@ -292,6 +292,10 @@ foreach ($VadPackageFile in $VadPackageFiles) {
         throw "缺少本地 VAD 运行依赖，未生成安装包：$VadPackageFile"
     }
 }
+& npm.cmd ci --prefix (Join-Path $Root 'core\editor_runtime') --ignore-scripts --no-audit --no-fund
+if ($LASTEXITCODE -ne 0) { throw 'Archive dependency installation failed.' }
+& $Python (Join-Path $Root 'scripts\stage_archive_dependencies.py') (Join-Path $Root 'core\editor_runtime') (Join-Path $EngineEditor 'node_modules')
+if ($LASTEXITCODE -ne 0) { throw 'Archive dependency staging failed.' }
 $VadRuntimeStage = Join-Path $EngineEditor 'node_modules\@fluidinference\fluidvad'
 New-Item -ItemType Directory -Force -Path $VadRuntimeStage | Out-Null
 Copy-Item -Path (Join-Path $EditorVadPackageSource '*') -Destination $VadRuntimeStage -Recurse -Force

@@ -62,6 +62,7 @@ function validateUiArtifacts({ combinedBody, combinedJs, fullHtml }) {
   // tree so a package build validates the same downloader code as local UI
   // generation instead of depending on one fixed directory layout.
   const downloaderSourceCandidates = [
+    ...(process.env.CLIPASSIST_SOURCE_ROOT ? [path.join(process.env.CLIPASSIST_SOURCE_ROOT, 'core/downloader_runtime/app.py')] : []),
     path.resolve(uiDir, '../../../downloader_runtime/app.py'),
     path.resolve(uiDir, '../../../../../../../core/downloader_runtime/app.py'),
   ];
@@ -69,6 +70,7 @@ function validateUiArtifacts({ combinedBody, combinedJs, fullHtml }) {
   requireBuildCheck(!!downloaderSourcePath, '无法定位下载器源码以执行下载完成布局回归检查。');
   const downloaderScript = fs.readFileSync(downloaderSourcePath, 'utf8');
   const downloaderDesktopCandidates = [
+    ...(process.env.CLIPASSIST_SOURCE_ROOT ? [path.join(process.env.CLIPASSIST_SOURCE_ROOT, 'core/downloader_runtime/desktop_ui.py')] : []),
     path.resolve(uiDir, '../../../downloader_runtime/desktop_ui.py'),
     path.resolve(uiDir, '../../../../../../../core/downloader_runtime/desktop_ui.py'),
   ];
@@ -76,6 +78,7 @@ function validateUiArtifacts({ combinedBody, combinedJs, fullHtml }) {
   requireBuildCheck(!!downloaderDesktopPath, '无法定位下载器弹层源码以执行弹层布局回归检查。');
   const downloaderDesktop = fs.readFileSync(downloaderDesktopPath, 'utf8');
   const uiHostCandidates = [
+    ...(process.env.CLIPASSIST_SOURCE_ROOT ? [path.join(process.env.CLIPASSIST_SOURCE_ROOT, 'core/ui.py')] : []),
     path.resolve(uiDir, '../../../ui.py'),
     path.resolve(uiDir, '../../../../../../../core/ui.py'),
   ];
@@ -83,6 +86,7 @@ function validateUiArtifacts({ combinedBody, combinedJs, fullHtml }) {
   requireBuildCheck(!!uiHostPath, '无法定位主窗口源码以执行抠图入口回归检查。');
   const uiHost = fs.readFileSync(uiHostPath, 'utf8');
   const compressSourceCandidates = [
+    ...(process.env.CLIPASSIST_SOURCE_ROOT ? [path.join(process.env.CLIPASSIST_SOURCE_ROOT, 'core/downloader_runtime/compress_video.py')] : []),
     path.resolve(uiDir, '../../../downloader_runtime/compress_video.py'),
     path.resolve(uiDir, '../../../../../../../core/downloader_runtime/compress_video.py'),
   ];

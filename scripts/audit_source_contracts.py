@@ -22,6 +22,8 @@ def audit():
                    | set(ROOT.glob('*.pyw')))
     main = (ROOT / 'core/editor_runtime/src/main.mjs').read_text()
     methods = set(re.findall(r'^  (\w+):\s*safe\(', main, re.M))
+    mac_main = (ROOT/'macos/editor-runtime/main.mjs')
+    mac_methods = set(re.findall(r'^  (\w+):\s*safe\(', mac_main.read_text(), re.M)) if mac_main.exists() else methods
     imports, calls, process_and_deletion_sites, inventory = [], [], [], []
     for file in files:
         raw = file.read_bytes()
@@ -30,13 +32,16 @@ def audit():
         inventory.append(relative)
         if file.suffix in {'.js', '.mjs', '.cjs'}:
             for match in re.finditer(r'''(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)['"](\.[^'"]+)['"]''', text):
-                imports.append({'file': relative, 'module': match[1],
-                                'exists': (file.parent / match[1]).is_file()})
+                target=file.parent/match[1]
+                # Platform sources are overlaid onto the common runtime at build time.
+                if relative.startswith('macos/editor-runtime/') and not target.is_file():
+                    target=ROOT/'core/editor_runtime/src'/file.relative_to(ROOT/'macos/editor-runtime').parent/match[1]
+                imports.append({'file': relative, 'module': match[1], 'exists': target.is_file()})
             if '/ui/scripts/' in relative:
                 for match in re.finditer(r'''(?:\bnativeCall\(\s*['"](\w+)['"]|\bwindow\.native\.(\w+)\s*\()''', text):
                     method = match[1] or match[2]
                     calls.append({'file': relative, 'line': text.count('\n', 0, match.start()) + 1,
-                                  'method': method, 'implemented': method in methods})
+                                  'method': method, 'implemented': method in (mac_methods if relative.startswith('macos/editor-runtime/') else methods)})
         if file.suffix in {'.py', '.pyw'}:
             for node in ast.walk(ast.parse(text)):
                 if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)

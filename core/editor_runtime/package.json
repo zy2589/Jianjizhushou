@@ -2,6 +2,8 @@
   "version": "2.6.0",
   "dependencies": {
     "@fluidinference/fluidvad": "0.2.0",
-    "node-pty": "1.1.0"
+    "node-pty": "1.1.0",
+    "tar-stream": "3.3.0",
+    "yauzl": "3.4.0"
   }
 }

@@ -11,6 +11,8 @@ ENGINE="$BUILD/剪辑助手内核"
 ENGINE_EDITOR="$ENGINE/Modules/剪辑助手/剪辑界面"
 ENGINE_MEDIA="$ENGINE/Modules/剪辑助手/media"
 TIMESTAMP="${CLIPASSIST_RELEASE_TIMESTAMP:-$(TZ=Pacific/Auckland date +%Y%m%d-%H%M%S)}"
+MACOS_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$ROOT/configs/macos-release.json")"
+SOURCE_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
 SHOTCUT_VERSION="26.11.15"
 SHOTCUT_SHA256="664c6ea4195d58dbf3fd43f3d74ae46d59b6310f9ac628d5e70a8e2786a4f80b"
 DEEPFILTERNET_COMMIT="978576aa8400552a4ce9730838c635aa30db5e61"
@@ -155,11 +157,12 @@ rsync -a --exclude='credential-seed/' --exclude='user-seed/' "$ROOT/core/editor_
 DOWNLOADER="$(mktemp -d "$WORK/downloader.XXXXXXXX")"
 cp "$ROOT/core/downloader_runtime/"*.py "$DOWNLOADER/"
 cp -R "$ROOT/core/downloader_runtime/fonts" "$DOWNLOADER/"
-cp "$ROOT/core/downloader_runtime/custom-colors.json" "$ROOT/macos/templates/"*.json "$DOWNLOADER/"
+cp "$ROOT/core/downloader_runtime/custom-colors.json" "$ROOT/macos/defaults/"*.json "$DOWNLOADER/"
 mkdir -p "$ENGINE/Modules/剪辑助手/剪辑界面/assets"
 cp -R "$ROOT/resources/editor-runtime/assets/." "$ENGINE/Modules/剪辑助手/剪辑界面/assets/"
 mkdir -p "$ENGINE_EDITOR/vendor"
 cp -R "$ROOT/core/editor_runtime/node_modules/node-pty" "$ENGINE_EDITOR/vendor/node-pty"
+"$PYTHON" "$ROOT/scripts/stage_archive_dependencies.py" "$ROOT/core/editor_runtime" "$ENGINE_EDITOR/node_modules"
 chmod 755 "$ENGINE_EDITOR/vendor/node-pty/prebuilds/darwin-arm64/spawn-helper"
 (
   cd "$ENGINE_EDITOR"
@@ -244,17 +247,23 @@ if [[ ! -d "$APP" ]]; then
   exit 1
 fi
 plutil -replace LSMinimumSystemVersion -string 15.0 "$APP/Contents/Info.plist"
-plutil -replace CFBundleShortVersionString -string "${CLIPASSIST_MACOS_VERSION:-0.1.0}" "$APP/Contents/Info.plist"
-plutil -replace CFBundleVersion -string 2026.12.13 "$APP/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$MACOS_VERSION" "$APP/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "${TIMESTAMP/-/.}" "$APP/Contents/Info.plist"
 cp -R "$ENGINE" "$APP/Contents/Resources/剪辑助手内核"
 cp "$ROOT/README.md" "$APP/Contents/Resources/README.md"
+plutil -replace ClipAssistantRevision -string "$SOURCE_COMMIT" "$APP/Contents/Info.plist"
+"$PYTHON" "$ROOT/scripts/macos_source_manifest.py" stage --app "$APP" --node "$NODE"
+"$PYTHON" "$ROOT/scripts/test_macos_staged_sources.py" --app "$APP" --node "$NODE"
 WHISPER_BUNDLED_MODELS='["tiny", "turbo-q5", "large-v3-q5"]'
 if [[ -f "$ENGINE_MEDIA/whisper-cli/ggml-ayira-large-v2-ht-q8_0.bin" ]]; then
   WHISPER_BUNDLED_MODELS='["tiny", "turbo-q5", "large-v3-q5", "ayira-ht-q8"]'
 fi
 cat > "$APP/Contents/Resources/版本清单.json" <<EOF
 {
-  "version": "ClipAssistant-macos-$TIMESTAMP",
+  "version": "ClipAssistant-macos-$MACOS_VERSION",
+  "sourceCommit": "$SOURCE_COMMIT",
+  "sourceProfile": "macos-original-playback",
+  "sourceManifest": "source-manifest.json",
   "createdAtPacificAuckland": "$(TZ=Pacific/Auckland date '+%Y-%m-%d %H:%M:%S %z')",
   "architecture": "arm64",
   "python": "3.14.10",
@@ -277,6 +286,8 @@ EOF
 "$PYTHON" "$ROOT/scripts/prune_macos_runtime.py" "$APP"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
+"$PYTHON" "$ROOT/scripts/macos_source_manifest.py" verify --app "$APP"
+cp "$APP/Contents/Resources/source-manifest.json" "$OUTPUT/source-manifest-$TIMESTAMP.json"
 
 # Resources are sealed as data, so bundle verification alone misses invalid
 # signatures on the embedded editor's executables.
@@ -288,6 +299,13 @@ for tool in ffmpeg ffprobe; do
   codesign --verify --strict "$binary"
   "$binary" -version >/dev/null
 done
+
+SMOKE_ROOT="$(mktemp -d "$WORK/source-build-smoke.XXXXXXXX")"
+LOCALAPPDATA="$SMOKE_ROOT" VIDEO_DOWNLOADER_DATA_DIR="$SMOKE_ROOT/downloader" \
+  CLIPASSIST_STORAGE_ROOT="$SMOKE_ROOT/data" CLIPASSIST_SUPPORT_ROOT="$SMOKE_ROOT/support" \
+  "$APP/Contents/MacOS/剪辑助手" --self-test "$SMOKE_ROOT/self-test.txt"
+grep -q '^PASS:' "$SMOKE_ROOT/self-test.txt"
+cp "$SMOKE_ROOT/self-test.txt" "$OUTPUT/source-build-self-test-$TIMESTAMP.txt"
 
 python_version="$($PYTHON --version 2>&1)"
 node_version="$("$APP/Contents/Resources/剪辑助手内核/runtime/node/node" --version)"

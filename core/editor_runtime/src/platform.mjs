@@ -1,5 +1,7 @@
 import { applicationRoot, applicationDataRoot } from './app-paths.mjs';
 import fs from "node:fs";
+import {fileURLToPath} from "node:url";
+import {archiveLimits} from "./archive-limits.mjs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -515,21 +517,62 @@ export function createArchive(destination, items, cwd) {
   return destination;
 }
 
-export function extractArchive(archive, destination) {
-  validateArchiveEntryTypes(archive);
-  const entries = archiveEntries(archive);
-  assertSafeArchiveEntries(entries, destination);
-  if (isDarwin && fs.existsSync("/usr/bin/unzip")) {
-    const result = spawnSync("/usr/bin/unzip", ["-q", archive, "-d", destination], {
-      encoding: "utf8",
-    });
-    if (result.status !== 0) throw new Error(result.stderr || "恢复失败。");
-    return destination;
+export function extractArchive(archive, destination, requestedLimits = {}) {
+  const limits = archiveLimits(requestedLimits);
+  const target = path.resolve(destination), input = path.resolve(archive);
+  // Existing data is never overwritten, including symlinked parent directories.
+  fs.mkdirSync(path.dirname(target), {recursive:true});
+  for (let p=target;;p=path.dirname(p)) {
+    if (fs.existsSync(p) && fs.lstatSync(p).isSymbolicLink() &&
+        !(isDarwin && ['/var','/tmp','/etc'].includes(p) && fs.realpathSync(p) === '/private' + p))
+      throw Error('备份恢复目录不允许使用链接。');
+    if (path.dirname(p) === p) break;
   }
-  const result = spawnSync(tarBinary(), ["-xf", archive, "-C", destination], {
-    encoding: "utf8",
-    windowsHide: true,
-  });
-  if (result.status !== 0) throw new Error(result.stderr || "恢复失败。");
-  return destination;
+  if (fs.existsSync(target) && (!fs.lstatSync(target).isDirectory() ||
+      fs.readdirSync(target).some(name => path.join(target,name) !== input)))
+    throw Error('备份恢复目录必须为空；已有文件不会被覆盖。');
+  const temporary = fs.mkdtempSync(path.join(path.dirname(target), '.backup-extract-'));
+  fs.chmodSync(temporary,0o700);
+  const created = [];
+  try {
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('./archive-worker.mjs',import.meta.url))], {
+      input:JSON.stringify({archive:input,destination:temporary,limits}), encoding:'utf8',
+      timeout:limits.timeoutMs,killSignal:'SIGKILL',maxBuffer:64*1024,windowsHide:true,
+    });
+    if (result.error?.code === 'ETIMEDOUT') throw Error('备份恢复超过安全时间限制，已停止并清理暂存数据。');
+    if (result.error || result.status !== 0) throw Error(result.stderr?.trim() || result.error?.message || '备份解压失败。');
+    // Ordinary backups publish with one directory rename, without a second
+    // 64-GiB copy or exposing half a restored tree. The downloaded Whisper ZIP
+    // lives inside its destination; retain exclusive merge for that legacy case.
+    if (!fs.existsSync(target) || fs.readdirSync(target).length === 0) {
+      if (fs.existsSync(target)) fs.rmdirSync(target);
+      fs.renameSync(temporary,target);
+      return destination;
+    }
+    if (fs.lstatSync(target).isSymbolicLink() ||
+        fs.readdirSync(target).some(name => path.join(target,name) !== input))
+      throw Error('备份恢复目标已变化，未发布解压结果。');
+    function publish(from,to) {
+      const stat=fs.lstatSync(from);
+      if (stat.isSymbolicLink()) throw Error('备份暂存数据含有链接。');
+      if (stat.isDirectory()) {
+        fs.mkdirSync(to,{mode:0o700});created.push([to,true]);
+        for (const name of fs.readdirSync(from)) publish(path.join(from,name),path.join(to,name));
+      } else {
+        fs.copyFileSync(from,to,fs.constants.COPYFILE_EXCL);created.push([to,false]);
+        fs.chmodSync(to,0o600);
+      }
+    }
+    for (const name of fs.readdirSync(temporary)) {
+      if (fs.existsSync(path.join(target,name))) throw Error('备份恢复目标已有同名文件。');
+    }
+    for (const name of fs.readdirSync(temporary)) publish(path.join(temporary,name),path.join(target,name));
+    return destination;
+  } catch(error) {
+    for (const [file,directory] of created.reverse()) {
+      try {if(directory)fs.rmdirSync(file);else fs.unlinkSync(file);}catch{}
+    }
+    throw error;
+  } finally {fs.rmSync(temporary,{recursive:true,force:true});}
 }
+

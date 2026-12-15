@@ -7,7 +7,7 @@ import { Worker } from "node:worker_threads";
 import { notifyCacheActivity } from './cache-service.mjs';
 import { writeProjectMetadata, queryProjectCatalog } from './project-catalog.mjs';
 import { supportRoot } from "./media.mjs";
-import { archiveEntries, createArchive, extractArchive } from "./platform.mjs";
+import { createArchive, extractArchive } from "./platform.mjs";
 
 const normalizeWorkspaceMode = value => String(value || "edit") === "splice" ? "splice" : "edit";
 const projectsRoot = (workspaceMode = "edit") => {
@@ -553,14 +553,6 @@ export const stageMedia = stageProjectAsset;
 export const projectStoragePath = projectDirectory;
 export const appSupportRoot = supportRoot;
 
-function archiveEntriesSafe(archive) {
-  for (const entry of archiveEntries(archive)) {
-    const normalized = String(entry || "").replace(/\\/g, "/");
-    if (path.isAbsolute(normalized) || normalized.split("/").includes(".."))
-      throw new Error("备份包路径不安全，已停止恢复。");
-  }
-}
-
 export function exportBackup(destination) {
   if (!destination) return null;
   const items = ["projects", "splice-projects", "fonts", "caption-presets.json"].filter((name) =>
@@ -573,13 +565,13 @@ export function exportBackup(destination) {
 export function importBackup(archive) {
   if (!archive || !fs.existsSync(archive)) return null;
   loadLegacyDeletedProjects();
-  archiveEntriesSafe(archive);
   const destination = path.join(
     supportRoot(),
     `restore-${crypto.randomUUID()}`,
   );
   fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
-  extractArchive(archive, destination);
+  try { extractArchive(archive, destination); }
+  catch(error) { fs.rmSync(destination,{recursive:true,force:true}); throw error; }
   const incomingFonts = path.join(destination, "fonts");
   if (fs.existsSync(incomingFonts))
     fs.cpSync(incomingFonts, path.join(supportRoot(), "fonts"), {

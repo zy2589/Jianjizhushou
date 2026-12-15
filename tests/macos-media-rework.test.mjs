@@ -55,7 +55,7 @@ test('Whisper refines short, missing and conflicting candidates',()=>{
 
 test('cache maintenance preserves project-referenced proxies and denoised audio',async()=>{
  const {scanSafeCache,cleanSafeCache}=await import('../core/editor_runtime/src/cache-maintenance.mjs');
- const root=await fs.mkdtemp(path.join(path.resolve('.build/localmac'),'cache-protection-'));
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'cache-protection-')));
  try{
   const proxy=path.join(root,'previews/proxies','a'.repeat(64)+'.mp4'),unused=path.join(root,'previews/proxies','b'.repeat(64)+'.mp4'),audio=path.join(root,'previews/denoise','c'.repeat(64)+'.m4a');
   for(const file of [proxy,unused,audio]){await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,'test-only data');const old=new Date(Date.now()-2*86400000);await fs.utimes(file,old,old);}

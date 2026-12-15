@@ -31,6 +31,20 @@ if sys.platform == 'darwin' and getattr(sys, 'frozen', False):
     _ui = importlib.util.module_from_spec(_ui_spec)
     _ui_spec.loader.exec_module(_ui)
     sys.modules['desktop_ui'] = _ui
+    _host_spec = importlib.util.spec_from_file_location('core.embedded_editor_macos', Path(__file__).with_name('mac_host.py'))
+    _host = importlib.util.module_from_spec(_host_spec)
+    _host_spec.loader.exec_module(_host)
+    sys.modules[_host_spec.name] = _host
+    _noise_spec = importlib.util.spec_from_file_location('core.denoise', Path(__file__).with_name('mac_denoise.py'))
+    _noise = importlib.util.module_from_spec(_noise_spec)
+    _noise_spec.loader.exec_module(_noise)
+    sys.modules[_noise_spec.name] = _noise
+    class _MacSourceFinder:
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname == 'core.rotoscope':
+                return importlib.util.spec_from_file_location(fullname, Path(__file__).parents[1] / 'rotoscope.py')
+            return None
+    sys.meta_path.insert(0, _MacSourceFinder())
     for _name in ('native_input', 'app_settings', 'color_picker'):
         _spec = importlib.util.spec_from_file_location(_name, Path(__file__).with_name(_name + '.py'))
         _module = importlib.util.module_from_spec(_spec)
