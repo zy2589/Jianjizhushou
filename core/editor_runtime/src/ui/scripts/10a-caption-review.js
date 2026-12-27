@@ -1,4 +1,18 @@
+function bindReviewMarkersToCaptionCues() {
+  if(typeof splitReviewCaptionBoundaries!=='function')return;
+  const result=splitReviewCaptionBoundaries(state.reviewCaptions||[],state.captions||[]);
+  if(!result.changes.length)return;
+  state.reviewCaptions=result.reviews;
+  for(const link of result.wordLinks)link.word.issueId=link.issueId;
+  const replaced=new Set(result.changes.map(change=>change.issueId));
+  for(const field of ['issues','matchIssues']) {
+    state[field]=(state[field]||[]).filter(issue=>!replaced.has(String(issue.issueId||issue.id||'')));
+    for(const change of result.changes)for(const part of change.parts)state[field].push({...part,id:part.issueId});
+  }
+}
+
 function syncReviewCaptionTimesFromWords() {
+  bindReviewMarkersToCaptionCues();
   let aligned = 0;
   for (const review of state.reviewCaptions || []) {
     if (review.type !== 'mismatch') continue;
@@ -93,6 +107,35 @@ function deduplicateReviewCaptionMarkers() {
   if (removed) console.warn('[caption-review] removed duplicate review markers', {count:removed,aliases:aliases.size});
 }
 
+function syncNonEnglishCaptionReviews() {
+  const language=state.manuscriptLanguage || state.creationLanguage || 'en';
+  if(['en','auto'].includes(language))return;
+  state.matchIssues ||= [];
+  for(const caption of state.captions || [])for(const word of caption.words || []) {
+    if(word.matchType!=='near' || word.userKept || word.reviewDismissed || word.manuscriptPreferred || word.pronunciationEquivalent)continue;
+    const spoken=word.recognizedDisplay || word.originalDisplay || word.display || '';
+    const expected=word.referenceExpected || word.expectedDisplay || '';
+    if(!expected || !captionLanguageReviewDiffers(spoken,expected,language))continue;
+    if(state.reviewCaptions.some(review=>String(review.issueId||review.id)===String(word.issueId||'') &&
+      (!review.captionTrackId || review.captionTrackId===(caption.trackId||'caption')) &&
+      (!review.sourceMediaId || review.sourceMediaId===caption.sourceMediaId)))continue;
+    const issueId=word.issueId||uid();
+    Object.assign(word,{issueId,issueType:'mismatch',action:'review'});
+    const review={id:uid(),issueId,type:'mismatch',reviewOnly:true,
+      label:language==='ht'?'海地语待复听':language==='fr'?'法语待复听':'待复听',
+      text:spoken,spokenText:spoken,expectedText:expected,start:word.start,end:word.end,
+      sourceStart:word.sourceStart,sourceEnd:word.sourceEnd,words:[{...word}],
+      ownerClipId:caption.ownerClipId,ownerClipType:caption.ownerClipType,
+      sourceMediaId:caption.sourceMediaId,transcriptId:caption.transcriptId,
+      captionTrackId:caption.trackId||'caption',alreadyDisplayed:true,pendingCaption:false,
+      confirmedError:false,confirmedCut:false,action:'review',
+      reason:'近似匹配仍需复听确认，不自动接受或修改文案。'};
+    state.reviewCaptions.push(review);
+    if(!state.issues.some(issue=>(issue.issueId||issue.id)===issueId))state.issues.push({...review,id:issueId});
+    if(!state.matchIssues.some(issue=>(issue.issueId||issue.id)===issueId))state.matchIssues.push({...review,id:issueId});
+  }
+}
+
 // Keep every unresolved lexical difference visible on the review track,
 // including older projects whose CC words did not have review clips.
 function syncCaptionCorrectionReviews() {
@@ -100,6 +143,7 @@ function syncCaptionCorrectionReviews() {
   state.issues ||= [];
   syncReviewCaptionTimesFromWords();
   if (state.manuscriptLanguage && !['en','auto'].includes(state.manuscriptLanguage)) {
+    if(typeof syncNonEnglishCaptionReviews==='function')syncNonEnglishCaptionReviews();
     deduplicateReviewCaptionMarkers();
     if (typeof syncReviewIssueTimes === 'function') syncReviewIssueTimes();
     return;

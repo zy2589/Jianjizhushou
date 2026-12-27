@@ -18,6 +18,7 @@ from typing import Callable
 from urllib.request import Request, urlopen
 
 _MAC_OBJC_CLASS_CACHE = None
+EDITOR_STARTUP_TIMEOUT_MS = 45_000
 
 
 class MacEmbeddedEditor:
@@ -42,6 +43,8 @@ class MacEmbeddedEditor:
         self.close_in_progress = False
         self._ready = False
         self._failed = False
+        self.last_error = ""
+        self._startup_timeout_job = None
         self._url = ""
         self._token = ""
         self._process: subprocess.Popen | None = None
@@ -50,10 +53,12 @@ class MacEmbeddedEditor:
         self._log_path = self.storage_root / "编辑器数据" / "logs" / f"desktop-{time.strftime('%Y%m%d-%H%M%S')}.log"
         self._window = None
         self._webview = None
+        self._resize_overlay = None
         self._ns_application = None
         self._appkit_pump_scheduled = False
-        self._surface_sync_scheduled = False
         self._surface_visible = False
+        self._resize_cover_generation = 0
+        self._resize_cover_active = False
         self._pending_messages = []
         self._handler = None
         self._navigation_delegate = None
@@ -61,8 +66,14 @@ class MacEmbeddedEditor:
         self._close_request_id = ""
         self._drop_paths: list[str] = []
         self._download_project_pending: set[str] = set()
+        self._resize_cover_fallback_job = None
         self.frame.bind("<Configure>", self._on_configure, add="+")
-        self.root.bind("<Configure>", self._on_configure, add="+")
+        # A toplevel binding also receives every descendant Configure event.
+        # Filter in Tcl before Tkinter allocates/converts a Python Event.
+        command=self.root.register(self._on_configure)
+        script=self.root.tk.call('bind',self.root._w,'<Configure>')
+        self.root.tk.call('bind',self.root._w,'<Configure>',
+                          str(script)+'\nif {"%W" eq "."} {'+command+'}')
         self._surface_settle_job = None
 
     def set_workspace_mode(self, mode: str) -> None:
@@ -94,6 +105,8 @@ class MacEmbeddedEditor:
         if self.closing:
             return False
         try:
+            if self._failed:
+                self.reset_for_retry()
             if not self.is_running():
                 self._start_service()
                 return True
@@ -115,6 +128,7 @@ class MacEmbeddedEditor:
             try:
                 self._evaluate("window.__clipAssistantNativeVisibility && window.__clipAssistantNativeVisibility(false);")
                 self._surface_visible = False
+                self._clear_resize_cover()
                 self._webview.setHidden_(True)
             except Exception as exc:
                 self._fail(f"无法隐藏剪辑工作区：{exc}")
@@ -150,13 +164,14 @@ class MacEmbeddedEditor:
         language = language or getattr(self.root, "_download_project_languages", {}).get(request_id, "en")
         body = json.dumps([{"requestId": request_id, "name": str(name), "script": str(script), "language": language}],
                           ensure_ascii=False).encode("utf-8")
+        token,process=self._token,self._process
 
         def post() -> None:
             succeeded, detail, project_id = False, "剪辑工程创建失败。", ""
             try:
                 request = Request(url, data=body, headers={
                     "Content-Type": "application/json",
-                    "X-Editor-Session": self._token,
+                    "X-Editor-Session": token,
                 }, method="POST")
                 with urlopen(request, timeout=60) as response:
                     envelope = json.loads(response.read().decode("utf-8"))
@@ -173,8 +188,8 @@ class MacEmbeddedEditor:
                 detail = str(exc)
             try:
                 self.root.after(0, lambda: self._complete_download_project(
-                    request_id, succeeded, detail, project_id))
-            except tk.TclError:
+                    request_id, succeeded, detail, project_id) if process is self._process else None)
+            except (tk.TclError,RuntimeError):
                 pass
 
         threading.Thread(target=post, name="clipassistant-create-project", daemon=True).start()
@@ -183,29 +198,34 @@ class MacEmbeddedEditor:
         self.closing = True
         self.close_in_progress = False
         self._close_callback = None
-        self._download_project_pending.clear()
+        self._cancel_startup_timeout()
+        self._fail_pending_projects(self.last_error or "剪辑服务已停止，请重试。")
         self._ready = False
         self._destroy_window()
-        process, self._process = self._process, None
-        if process is not None:
-            try:
-                if process.poll() is None and process.stdin:
-                    process.stdin.write("shutdown\n")
-                    process.stdin.flush()
-                    process.wait(timeout=3)
-            except Exception:
-                try:
-                    process.terminate()
-                    process.wait(timeout=2)
-                except Exception:
-                    try:
-                        process.kill()
-                    except Exception:
-                        pass
+        self._stop_backend()
         self.starting = False
         self.closing = False
 
+    def reset_for_retry(self) -> None:
+        self.stop()
+        self._failed = False
+        self.last_error = ""
+
+    def _cancel_startup_timeout(self) -> None:
+        job=getattr(self,'_startup_timeout_job',None)
+        if job is not None:
+            try:self.root.after_cancel(job)
+            except tk.TclError:pass
+        self._startup_timeout_job=None
+
+    def _fail_pending_projects(self, detail: str) -> None:
+        for request_id in tuple(self._download_project_pending):
+            try:self._complete_download_project(request_id,False,detail,"")
+            except Exception as exc:self._log('PROJECT_CALLBACK_FAILED '+str(exc))
+
     def _start_service(self) -> None:
+        if self.starting or self.is_running():
+            return
         if not self.node_path.is_file():
             raise RuntimeError(f"剪辑助手本地运行组件缺失：{self.node_path}")
         editor = self.engine_dir / "Modules" / "剪辑助手" / "剪辑界面"
@@ -238,27 +258,37 @@ class MacEmbeddedEditor:
         env["PATH"] = os.pathsep.join((str(media_root), str(self.node_path.parent), env.get("PATH", "")))
         self.starting = True
         self._failed = False
+        self.last_error = ""
         self._process = subprocess.Popen(
             [str(self.node_path), str(entry)], cwd=str(editor), env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
         )
-        self._reader = threading.Thread(target=self._read_backend, name="clipassistant-editor-log", daemon=True)
+        self._reader = threading.Thread(target=self._read_backend, args=(self._process,), name="clipassistant-editor-log", daemon=True)
         self._reader.start()
-        self.root.after(30 * 60 * 1000, self._startup_timeout)
+        process=self._process
+        self._cancel_startup_timeout()
+        self._startup_timeout_job=self.root.after(EDITOR_STARTUP_TIMEOUT_MS,
+            lambda p=process:self._startup_timeout() if p is self._process else None)
 
-    def _read_backend(self) -> None:
-        process = self._process
+    def _read_backend(self, process=None) -> None:
+        process = process or self._process
         if process is None or process.stdout is None:
             return
+        try:
+            self._consume_backend_output(process)
+        finally:
+            process.stdout.close()
+
+    def _consume_backend_output(self, process) -> None:
         for raw in process.stdout:
             line = raw.rstrip("\r\n")
             self._log(line)
             if line.startswith("CLIPASSIST_EDITOR_URL="):
                 url = line.split("=", 1)[1]
                 try:
-                    self.root.after(0, lambda value=url: self._service_ready(value))
-                except tk.TclError:
+                    self.root.after(0, lambda value=url,p=process: self._service_ready(value) if p is self._process else None)
+                except (tk.TclError,RuntimeError):
                     return
         if process.poll() is None:
             try:
@@ -266,8 +296,9 @@ class MacEmbeddedEditor:
             except subprocess.TimeoutExpired:
                 return
         try:
-            self.root.after(0, self._backend_exited)
-        except tk.TclError:
+            self._log(f"EDITOR_PROCESS_EXIT pid={process.pid} code={process.returncode}")
+            self.root.after(0, lambda p=process: self._backend_exited() if p is self._process else None)
+        except (tk.TclError,RuntimeError):
             pass
 
     def _service_ready(self, url: str) -> None:
@@ -275,7 +306,7 @@ class MacEmbeddedEditor:
             return
         try:
             from AppKit import (
-                NSApplication, NSDragOperationCopy, NSMakeRect,
+                NSApplication, NSColor, NSDragOperationCopy, NSMakeRect, NSView,
                 NSPasteboardTypeFileURL, NSPasteboardURLReadingFileURLsOnlyKey,
             )
             from Foundation import NSMutableURLRequest, NSURL, NSURLRequestReloadIgnoringLocalCacheData
@@ -288,7 +319,7 @@ class MacEmbeddedEditor:
             self._create_window(NSApplication, NSMakeRect,
                                 NSDragOperationCopy, NSPasteboardTypeFileURL,
                                 NSPasteboardURLReadingFileURLsOnlyKey,
-                                WKWebView, WKWebViewConfiguration)
+                                WKWebView, WKWebViewConfiguration, NSView, NSColor)
             request = NSMutableURLRequest.requestWithURL_cachePolicy_timeoutInterval_(
                 NSURL.URLWithString_(self._url + "/"),
                 NSURLRequestReloadIgnoringLocalCacheData, 60.0,
@@ -304,7 +335,8 @@ class MacEmbeddedEditor:
             self.stop()
 
     def _create_window(self, NSApplication, NSMakeRect, drag_copy,
-                       file_url_type, file_urls_only_key, WKWebView, WKWebViewConfiguration) -> None:
+                       file_url_type, file_urls_only_key, WKWebView, WKWebViewConfiguration,
+                       NSView, NSColor) -> None:
         global _MAC_OBJC_CLASS_CACHE
         from Foundation import NSObject
         from objc import python_method
@@ -355,17 +387,23 @@ class MacEmbeddedEditor:
 
                 def webView_didFailNavigation_withError_(self, webview, navigation, error):
                     editor = self.editor
+                    if webview != editor._webview:return
                     editor._log("WEBVIEW_NAVIGATION_FAILED " + str(error.localizedDescription()))
                     editor._ready = False
                     editor._failed = True
                     editor.starting = False
+                    editor._cancel_startup_timeout()
                     editor._fail("剪辑界面加载失败，请返回剪辑首页重试。")
+                    editor._fail_pending_projects(editor.last_error)
 
                 def webView_didFinishNavigation_(self, webview, navigation):
                     editor = self.editor
+                    if webview != editor._webview:return
                     editor._ready = True
                     editor._failed = False
                     editor.starting = False
+                    editor.last_error = ""
+                    editor._cancel_startup_timeout()
                     editor.set_workspace_mode(editor.workspace_mode)
 
             class FileDropWebView(WKWebView):
@@ -424,6 +462,15 @@ class MacEmbeddedEditor:
         config.userContentController().addScriptMessageHandler_name_(self._handler, "clipassistant")
         frame = NSMakeRect(0, 0, 1260, 820)
         self._webview = FileDropWebView.alloc().initWithFrame_configuration_(frame, config)
+        self._resize_overlay = NSView.alloc().initWithFrame_(frame)
+        self._resize_overlay.setWantsLayer_(True)
+        # Match the dark gray used by the app's editor controls while WebKit
+        # lays out the final snapped viewport.
+        cover_color = NSColor.colorWithCalibratedRed_green_blue_alpha_(
+            37 / 255, 38 / 255, 41 / 255, 1.0,
+        )
+        self._resize_overlay.layer().setBackgroundColor_(cover_color.CGColor())
+        self._resize_overlay.setHidden_(True)
         self._webview.setEditor_(self)
         self._webview.registerForDraggedTypes_(list(dict.fromkeys([*self._webview.registeredDraggedTypes(), file_url_type])))
         self._webview.setNavigationDelegate_(self._navigation_delegate)
@@ -435,6 +482,7 @@ class MacEmbeddedEditor:
             raise RuntimeError("找不到剪辑助手主窗口")
         self._webview.setHidden_(True)
         self._window.contentView().addSubview_(self._webview)
+        self._window.contentView().addSubview_(self._resize_overlay)
         self._sync_surface()
 
     def _sync_surface(self):
@@ -442,11 +490,12 @@ class MacEmbeddedEditor:
             return
         # Tk keeps all pages mapped. Match native visibility to Tk stacking.
         page = self.frame.master
-        visible = self._ready and self.root.state() != 'iconic' and page.master.winfo_children()[-1] == page
+        visible = self._ready and self.root.state() != 'iconic' and bool(page.winfo_ismapped())
         if visible != self._surface_visible:
             self._surface_visible = visible
             self._evaluate("window.__clipAssistantNativeVisibility && window.__clipAssistantNativeVisibility(%s);" % ('true' if visible else 'false'))
         if not visible:
+            self._clear_resize_cover()
             if not self._webview.isHidden():
                 self._window.makeFirstResponder_(self._window.contentView())
                 self._webview.setHidden_(True)
@@ -462,10 +511,66 @@ class MacEmbeddedEditor:
         native_rect = (actual.origin.x, actual.origin.y, actual.size.width, actual.size.height)
         if getattr(self, '_last_rect', None) != rect or native_rect != rect:
             self._webview.setFrame_(((x, y), (width, height)))
+            self._resize_overlay.setFrame_(((x, y), (width, height)))
             self._last_rect = rect
         if self._webview.isHidden():
             self._webview.setHidden_(False)
             self._window.makeFirstResponder_(self._webview)
+
+    def _cover_surface_for_resize(self, event=None) -> None:
+        if self._webview is None or self._resize_overlay is None or self._webview.isHidden():
+            return
+        # Moving the window emits Configure without changing the viewport.
+        # Root callbacks may have no Event, so always compare actual sizes.
+        actual = self._webview.frame().size
+        if (abs(float(self.frame.winfo_width()) - float(actual.width)) <= 1 and
+                abs(float(self.frame.winfo_height()) - float(actual.height)) <= 1):
+            return
+        try:
+            if not self._resize_cover_active:
+                self._resize_overlay.setHidden_(False)
+                self._resize_cover_active = True
+            self._resize_cover_generation += 1
+        except Exception as exc:
+            self._log("RESIZE_COVER_FAILED " + str(exc))
+
+    def _clear_resize_cover(self, generation: int | None = None) -> None:
+        if generation is not None and generation != self._resize_cover_generation:
+            return
+        if not self._resize_cover_active or self._resize_overlay is None:
+            return
+        try:
+            self._resize_overlay.setHidden_(True)
+        except Exception as exc:
+            self._log("RESIZE_REVEAL_FAILED " + str(exc))
+        finally:
+            self._resize_cover_active = False
+
+    def _reveal_after_resize_paint(self) -> None:
+        if not self._resize_cover_active or self._webview is None:
+            return
+        generation = self._resize_cover_generation
+        # Two animation frames let WebKit apply layout and submit a frame at
+        # the final size before the native surface becomes visible again.
+        script = (
+            "requestAnimationFrame(() => requestAnimationFrame(() => {"
+            "const bridge = window.webkit && window.webkit.messageHandlers && "
+            "window.webkit.messageHandlers.clipassistant;"
+            f"if (bridge) bridge.postMessage({{type:'resizePainted', generation:{generation}}});"
+            "}))"
+        )
+        try:
+            self._webview.evaluateJavaScript_completionHandler_(script, None)
+            # If WebKit is busy or navigation has interrupted the callback,
+            # avoid leaving the editor hidden indefinitely.
+            if self._resize_cover_fallback_job is not None:
+                try:self.root.after_cancel(self._resize_cover_fallback_job)
+                except tk.TclError:pass
+            self._resize_cover_fallback_job = self.root.after(
+                500, lambda: self._clear_resize_cover(generation))
+        except Exception as exc:
+            self._log("RESIZE_PAINT_WAIT_FAILED " + str(exc))
+            self._clear_resize_cover(generation)
 
     def _schedule_appkit_pump(self) -> None:
         if self._appkit_pump_scheduled or self._ns_application is None:
@@ -484,14 +589,11 @@ class MacEmbeddedEditor:
             return
         self._tk_event_update_running = True
         try:
-            # Tk owns this process's event loop and its Python thread state.
-            # Dispatching Cocoa events from Python bypasses _tkinter's
-            # ENTER_TCL state and makes window notifications abort in PythonCmd.
-            # Re-enter via Tcl instead, so Tk establishes the callback state.
-            self.root.tk.call("update")
-            if self._window is None:
-                return
-            self._sync_surface()
+            # Tk's mainloop already services the shared AppKit run loop. Calling
+            # Tcl's `update` from an `after` callback nests a second Tk event
+            # loop; Configure/Destroy notifications can then re-enter Python
+            # while Tk is still unwinding the first callback. Only drain the
+            # messages WebKit delivered to us here.
             pending, self._pending_messages = self._pending_messages, []
             for message in pending:
                 self._handle_message(message)
@@ -508,6 +610,13 @@ class MacEmbeddedEditor:
 
     def _handle_message(self, message: dict) -> None:
         kind = str(message.get("type") or "")
+        if kind == "resizePainted":
+            if self._resize_cover_fallback_job is not None:
+                try:self.root.after_cancel(self._resize_cover_fallback_job)
+                except tk.TclError:pass
+                self._resize_cover_fallback_job = None
+            self._clear_resize_cover(int(message.get("generation", -1)))
+            return
         if kind == "quitApplication":
             handler=self.root.protocol("WM_DELETE_WINDOW")
             if handler:self.root.tk.call(handler)
@@ -515,7 +624,8 @@ class MacEmbeddedEditor:
         if kind == "mainAreaRequest":
             area = str(message.get("area") or "")
             if area in ("download", "projects"):
-                self.hide()
+                if area != "projects":
+                    self.hide()
                 self._dispatch_main_area_request(area)
             return
         if kind == "closeReady":
@@ -548,6 +658,20 @@ class MacEmbeddedEditor:
         if kind == 'qaDiagnostic':
             self._log('QA_DIAGNOSTIC ' + str(message.get('message') or ''))
             return
+        if kind == "chooseRelinkFolder":
+            from AppKit import NSModalResponseOK, NSOpenPanel
+            panel = NSOpenPanel.openPanel()
+            panel.setCanChooseFiles_(False)
+            panel.setCanChooseDirectories_(True)
+            panel.setAllowsMultipleSelection_(False)
+            panel.setPrompt_("搜索并关联")
+            panel.setMessage_("选择素材所在文件夹")
+            try:
+                selected = panel.runModal() == NSModalResponseOK
+                self._reply(message, result=str(panel.URL().path()) if selected else None)
+            except Exception as error:
+                self._reply(message, error=str(error))
+            return
         if kind == "droppedFiles":
             self._drop_paths = [value for value in self._drop_paths if Path(value).is_file()][:500]
             self._reply(message, result=self._drop_paths)
@@ -577,6 +701,9 @@ class MacEmbeddedEditor:
         if request_id not in self._download_project_pending:
             return
         self._download_project_pending.discard(request_id)
+        if succeeded:
+            self._evaluate("window.__clipAssistantReceive && window.__clipAssistantReceive(%s);" %
+                           json.dumps({"type": "projectsChanged", "projectId": project_id}))
         if self.on_download_project_completed:
             self.on_download_project_completed(request_id, succeeded, detail, project_id)
 
@@ -584,6 +711,8 @@ class MacEmbeddedEditor:
         if self._window is None:
             return
         self._sync_surface()
+        # Tk may not have mapped the target page until this callback returns.
+        self.root.after_idle(self._sync_surface)
 
     def _evaluate(self, script: str) -> None:
         if self._webview is None:
@@ -605,10 +734,14 @@ class MacEmbeddedEditor:
             callback(False)
 
     def _startup_timeout(self) -> None:
+        self._startup_timeout_job=None
         if self.starting and self.is_running() and not self._ready:
             self._failed = True
             self.starting = False
             self._fail("剪辑工作区启动超时，请查看运行日志后重试。")
+            self._fail_pending_projects(self.last_error)
+            self._stop_backend()
+            self._destroy_window()
 
     def _backend_exited(self) -> None:
         if self.closing:
@@ -616,32 +749,32 @@ class MacEmbeddedEditor:
         if self.is_running():
             return
         self._ready = False
+        self.starting = False
         self._failed = True
+        self._cancel_startup_timeout()
         self._fail("剪辑工作区服务已退出；下载任务仍会继续。")
+        self._fail_pending_projects(self.last_error)
+        self._destroy_window()
 
     def _on_configure(self, _event=None) -> None:
+        # macOS tiling emits a dense Configure burst. Allow Tk to consume the
+        # burst without nested WebView frame writes, then apply the final frame
+        # after geometry settles. WKWebView emits its own resize event when its
+        # frame changes; forcing the cached rect and dispatching another event
+        # repeats the expensive editor layout pass even when the size is stable.
         settle = getattr(self, '_surface_settle_job', None)
+        if self._webview is not None:
+            self._cover_surface_for_resize(_event)
         if settle is not None:
             try: self.root.after_cancel(settle)
             except tk.TclError: pass
         def settled():
             self._surface_settle_job = None
             if self._webview is not None:
-                self._last_rect = None
                 self._sync_surface()
-                self._evaluate("window.dispatchEvent(new Event('resize'));")
-        try: self._surface_settle_job = self.root.after(180, settled)
+                self._reveal_after_resize_paint()
+        try: self._surface_settle_job = self.root.after(100, settled)
         except tk.TclError: self._surface_settle_job = None
-        if self._surface_sync_scheduled:
-            return
-        self._surface_sync_scheduled = True
-        def sync():
-            self._surface_sync_scheduled = False
-            self._sync_surface()
-        try:
-            self.root.after(16, sync)
-        except tk.TclError:
-            self._surface_sync_scheduled = False
 
     def _dispatch_main_area_request(self, area: str) -> None:
         if self.on_main_area_requested:
@@ -654,14 +787,27 @@ class MacEmbeddedEditor:
         return int(getattr(self, "_port_value", 0))
 
     def _destroy_window(self) -> None:
+        for attribute in ("_surface_settle_job", "_resize_cover_fallback_job"):
+            job=getattr(self,attribute,None)
+            if job is not None:
+                try:self.root.after_cancel(job)
+                except tk.TclError:pass
+                setattr(self,attribute,None)
         if self._webview is not None:
             self._webview.setNavigationDelegate_(None)
             self._webview.configuration().userContentController().removeScriptMessageHandlerForName_("clipassistant")
             self._webview.removeFromSuperview()
+        if self._resize_overlay is not None:
+            self._resize_overlay.removeFromSuperview()
+        self._resize_overlay=None
+        self._resize_cover_active=False
         self._last_rect = None
         self._window = self._webview = None
         self._ns_application = None
         self._handler = self._navigation_delegate = None
+        self._pending_messages=[]
+        self._drop_paths=[]
+        self._surface_visible=False
 
     def _stop_backend(self) -> None:
         process, self._process = self._process, None
@@ -679,8 +825,16 @@ class MacEmbeddedEditor:
             except Exception:
                 try:
                     process.kill()
+                    process.wait(timeout=2)
                 except Exception:
                     pass
+        finally:
+            if process.stdin:
+                try:process.stdin.close()
+                except OSError:pass
+            reader=getattr(self,'_reader',None)
+            if process.stdout and (reader is None or not reader.is_alive()):
+                process.stdout.close()
 
     def _log(self, message: str) -> None:
         safe = str(message).replace(self._token, "[redacted]") if self._token else str(message)
@@ -693,5 +847,7 @@ class MacEmbeddedEditor:
             pass
 
     def _fail(self, message: str) -> None:
+        self.last_error=str(message)
+        self._log('EDITOR_ERROR '+str(message))
         if self.on_error:
             self.on_error(message)

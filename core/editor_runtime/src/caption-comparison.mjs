@@ -80,6 +80,66 @@ function captionReviewVariants(value) {
 }
 // Conservative cardinal comparison shared by alignment and UI review. Signs,
 // units, decimals, ranges and chapter separators are intentionally not stripped.
+export function captionLanguageCardinalValue(value,language) {
+ const raw=String(value||'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().trim().replace(/[.!?,;]+$/,'');
+ if(/^\d+$/.test(raw))return String(Number(raw));
+ const tokens=raw.split(/[\s-]+/).filter(Boolean);
+ const small=language==='fr'?'zero un deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize'.split(' '):
+  language==='ht'?'zewo youn de twa kat senk sis set uit nef dis onz douz trez katoz kenz sez diset dizwit diznef'.split(' '):[];
+ if(language==='fr'&&raw==='une')return '1';
+ if(tokens.length===1&&small.includes(raw))return String(small.indexOf(raw));
+ const tens=language==='fr'?{vingt:20,trente:30,quarante:40,cinquante:50,soixante:60}:
+  language==='ht'?{ven:20,trant:30,karant:40,senkant:50,swasant:60,swasanndis:70,katreven:80,katrevendis:90}:{};
+ let base=tens[tokens[0]],rest=tokens.slice(1);
+ if(language==='fr'&&tokens[0]==='quatre'&&/^vingts?$/.test(tokens[1]||'')){base=80;rest=tokens.slice(2);}
+ if(base!==undefined) {
+  if(rest[0]==='et')rest=rest.slice(1);
+  if(!rest.length)return String(base);
+  const tail=rest.length===1?small.indexOf(rest[0]):language==='fr'&&rest[0]==='dix'&&rest.length===2&&small.indexOf(rest[1])>=7&&small.indexOf(rest[1])<=9?10+small.indexOf(rest[1]):-1;
+  if(tail>0&&tail<=(base===60||base===80?19:9))return String(base+tail);
+ }
+ if(language==='fr'&&tokens.length===2&&tokens[0]==='dix'&&small.indexOf(tokens[1])>=7&&small.indexOf(tokens[1])<=9)return String(10+small.indexOf(tokens[1]));
+ return null;
+}
+
+// Attested Haitian full/short pronouns and tense-marker spellings. Preserve
+// accents, negation, numbers and lexical differences outside these forms.
+export function captionHaitianOrthographyKey(value) {
+ const pronouns={m:'mwen',w:'ou',l:'li',n:'nou',y:'yo'};
+ return String(value||'').normalize('NFC').toLowerCase().replace(/[’']/g,' ')
+  .match(/[\p{L}\p{M}\p{N}]+/gu)?.flatMap(word=>{
+   if(pronouns[word])return [pronouns[word]];
+   if(['pral','apral','pwal'].includes(word))return ['pral'];
+   if(word==='chemen')return ['chimen'];
+   if(word==='avan')return ['anvan'];
+   if(word==='touble')return ['twouble'];
+   if(word==='jous')return ['jis'];
+   if(word==='amen')return ['amèn'];
+   if(['whatsap','watsap'].includes(word))return ['whatsapp'];
+   if(/^[mwlny]ap$/.test(word))return [pronouns[word[0]],'ap'];
+   if(word==='pap')return ['pa','ap'];
+   if(word==='pat')return ['pa','te'];
+   if(word==='tap')return ['te','ap'];
+   return [word];
+  }).join(' ').replace(/\bp ap\b/g,'pa ap').replace(/\bp te\b/g,'pa te').replace(/\bt ap\b/g,'te ap')||'';
+}
+export function captionLanguageReviewDiffers(spoken, expected, language='en') {
+ if (language==='en'||language==='auto'||!language) return captionReviewDiffers(spoken,expected);
+ const numbers=language==='ht'?{youn:'1',de:'2',twa:'3',kat:'4',senk:'5',sis:'6',set:'7',uit:'8',nef:'9',dis:'10'}:
+  language==='fr'?{un:'1',une:'1',deux:'2',trois:'3',quatre:'4',cinq:'5',six:'6',sept:'7',huit:'8',neuf:'9',dix:'10'}:{};
+ const key=value=>{
+  let text=String(value||'').normalize('NFC').toLowerCase().trim().replace(/^["'“‘(]+|["'”’).!?;,]+$/gu,'');
+  if(language==='fr')text=text.replace(/œ/g,'oe').replace(/æ/g,'ae');
+  const cardinal=captionLanguageCardinalValue(text,language);
+  if(cardinal!==null)return cardinal;
+  if(/^[+-]?\d+(?:[.,:]\d+)?%?$/.test(text))return text.replace(',','.');
+  if(language==='ht')text=captionHaitianOrthographyKey(text);
+  const word=text.replace(/[^\p{L}\p{M}\p{N}]/gu,'');
+  return numbers[word]||word;
+ };
+ return key(spoken)!==key(expected);
+}
+
 export function captionCardinalValue(value) {
  const raw=String(value ?? '').normalize('NFKC').toLowerCase().trim()
   .replace(/^["'“‘(\[]+|["'”’).,!;?\]]+$/g,'').replaceAll('〇','零').replaceAll('两','二');

@@ -85,6 +85,15 @@ export function appendExternalAudio(
   initialLabel = null,
 ) {
   const labels = initialLabel ? [initialLabel] : [];
+  const contiguous = config.sharedExternalAudio && config.audioAssets?.length > 1 &&
+    config.audioAssets.every((audio, index, assets) => {
+      const start = Number(audio.start), end = Number(audio.end);
+      const sourceStart = Number(audio.sourceStart), sourceEnd = Number(audio.sourceEnd);
+      return config.trackVisibility?.[audio.trackId] !== false && end - start >= 0.04 &&
+        Math.abs(start - (index ? Number(assets[index - 1].end) : 0)) < 1e-7 &&
+        Math.abs((end - start) - (sourceEnd - sourceStart)) < 1e-7;
+    });
+  const contiguousLabels = [];
   const outputDuration = Math.max(0.04, Number(config.outputDuration || 0));
   const speed = Math.max(0.05, Math.min(100, Number(config.audio?.speed || 1)));
   (config.audioAssets || []).forEach((audio, index) => {
@@ -128,19 +137,28 @@ export function appendExternalAudio(
       itemFilters.push(
         `afade=t=out:st=${Math.max(0, duration - fadeOut).toFixed(4)}:d=${fadeOut.toFixed(4)}`,
       );
-    itemFilters.push(
-      "aresample=48000",
-      `adelay=${Math.round(start * 48000)}S:all=1`,
-      "asetpts=N/SR/TB",
-      "apad",
-      `atrim=duration=${outputDuration.toFixed(5)}`,
-    );
+    itemFilters.push("aresample=48000");
+    if (contiguous) {
+      const samples = Math.round(end * 48000) - Math.round(start * 48000);
+      itemFilters.push("apad", `atrim=end_sample=${samples}`, "asetpts=N/SR/TB");
+    } else {
+      itemFilters.push(
+        `adelay=${Math.round(start * 48000)}S:all=1`,
+        "asetpts=N/SR/TB",
+        "apad",
+        `atrim=duration=${outputDuration.toFixed(5)}`,
+      );
+    }
     const label = `[externala${index}]`;
     graph.push(
-      `[${firstInputIndex + index}:a]${itemFilters.join(",")}${label}`,
+      `[${config.sharedExternalAudio ? 1 : firstInputIndex + index}:a]${itemFilters.join(",")}${label}`,
     );
-    labels.push(label);
+    (contiguous ? contiguousLabels : labels).push(label);
   });
+  if (contiguousLabels.length) {
+    graph.push(`${contiguousLabels.join("")}concat=n=${contiguousLabels.length}:v=0:a=1,asetpts=N/SR/TB,apad,atrim=duration=${outputDuration.toFixed(5)}[externaljoined]`);
+    labels.push("[externaljoined]");
+  }
   if (!labels.length) return null;
   if (labels.length === 1) return labels[0];
   graph.push(

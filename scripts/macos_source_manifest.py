@@ -38,7 +38,9 @@ def stage(app,node,root=ROOT):
     env=dict(os.environ,CLIPASSIST_SOURCE_ROOT=str(root))
     subprocess.run([str(node),str(editor/'ui/build.mjs')],check=True,env=env,capture_output=True,text=True)
     try:commit=subprocess.check_output(['git','--git-dir='+str(root/'可清理数据/Git历史/.git'),'--work-tree='+str(root),'rev-parse','HEAD'],stderr=subprocess.DEVNULL,text=True).strip()
-    except subprocess.CalledProcessError:commit=subprocess.check_output(['git','-C',str(root),'rev-parse','HEAD'],text=True).strip()
+    except (subprocess.CalledProcessError,FileNotFoundError):
+        try:commit=subprocess.check_output(['git','-C',str(root),'rev-parse','HEAD'],stderr=subprocess.DEVNULL,text=True).strip()
+        except (subprocess.CalledProcessError,FileNotFoundError):commit='uncommitted-source'
     records={target:{'source':source,'sha256':sha(root/source)}for target,source in plan.items()}
     records[str(EDITOR/'ui.html')]={'generatedBy':'core/editor_runtime/src/ui/build.mjs','sha256':sha(editor/'ui.html')}
     inputs=[p for base in ('scripts','macos','configs')for p in (root/base).rglob('*')
@@ -48,6 +50,10 @@ def stage(app,node,root=ROOT):
     data={'schemaVersion':1,'sourceCommit':commit,'macPlaybackBaseline':'0.1.20-installed-original-mode',
           'files':records,'buildInputs':{str(p.relative_to(root)):sha(p)for p in inputs}}
 
+    models=root/'resources/skin-retouch'
+    if models.exists():
+        data['runtimeModels']={str(p.relative_to(root)):sha(p) for p in models.iterdir()
+                               if p.is_file() and p.name not in EXCLUDED}
     (app/MANIFEST).write_text(json.dumps(data,ensure_ascii=False,indent=2))
     verify(app,root)
     return data
@@ -58,6 +64,9 @@ def verify(app,root=ROOT):
     if declared!=expected:raise ValueError('Source manifest file selection differs from repository')
     for name,digest in data.get('buildInputs',{}).items():
         if sha(root/name)!=digest:raise ValueError('Build input changed: '+name)
+    for name,digest in data.get('runtimeModels',{}).items():
+        if sha(root/name)!=digest or sha(app/'Contents/Resources'/name)!=digest:
+            raise ValueError('Portrait model mismatch: '+name)
     for name,record in data['files'].items():
         if sha(app/name)!=record['sha256']:raise ValueError('Bundle source mismatch: '+name)
         if 'source'in record and sha(root/record['source'])!=record['sha256']:raise ValueError('Repository source mismatch: '+name)

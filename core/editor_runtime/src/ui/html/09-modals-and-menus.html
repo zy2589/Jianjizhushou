@@ -266,6 +266,16 @@
         <label
           >样式名称<input class="input" id="captionPresetName" maxlength="60"
         /></label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0">
+          <label>字体<input class="input" id="captionPresetFamily" value="Arial Black"></label>
+          <label>字号<input class="input" type="number" id="captionPresetSize" min="10" max="300" value="75"></label>
+          <label>字重<input class="input" type="number" id="captionPresetWeight" min="100" max="900" step="100" value="800"></label>
+          <label>文字颜色<input type="color" id="captionPresetColor"></label>
+          <label><input type="checkbox" id="captionPresetHighlightEnabled">词语高亮 <input type="color" id="captionPresetHighlight"></label>
+          <label><input type="checkbox" id="captionPresetBackgroundEnabled">背景 <input type="color" id="captionPresetBackground"></label>
+          <label>描边<input class="input" type="number" id="captionPresetStroke" min="0" max="30"></label>
+          <label>阴影<input class="input" type="number" id="captionPresetShadow" min="0" max="30"></label>
+        </div>
         <div class="dialogactions">
           <button class="btn" id="captionPresetCancel">取消</button>
           <button class="btn primary" id="captionPresetConfirm">保存</button>

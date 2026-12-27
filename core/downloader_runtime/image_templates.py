@@ -43,21 +43,13 @@ def save_template_2(path, phone, promo_scale=100, promo_padding=49, title=None):
 
 
 def _font(size, bold=True):
-    root = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
-    path = root / "fonts" / "EBGaramond-Variable.ttf"
-    if not path.exists():
-        path = Path("C:/Windows/Fonts/timesbd.ttf" if bold else "C:/Windows/Fonts/times.ttf")
-    font = ImageFont.truetype(str(path), size)
-    if path.name.startswith("EBGaramond-"):
-        font.set_variation_by_axes([700 if bold else 400])
-    return font
+    from local_design import font
+    return font(size,bold)
 
 
 def _copy_font(size):
-    path=Path("C:/Windows/Fonts/arialbd.ttf")
-    if not path.exists():
-        return _font(size)
-    return ImageFont.truetype(str(path),size)
+    from local_design import font
+    return font(size,True,sans=True)
 
 
 def _wrap_title(title, max_width, max_height, max_lines=3, language='auto'):

@@ -45,7 +45,7 @@
     const weakCount = tracking?.items.filter((item) => item.weakFrames >= 5).length || 0;
     if (status) status.textContent = tracking ? `正在跟踪修复${weakCount ? ` · ${weakCount} 处需要校正` : ""}` : selectingFace ? "拖动画出人脸选区" : deleting ? "点选要删除的修复点" : brushing ? "点击瑕疵添加修复点" : count ? `${count} 处待修复` : "就绪";
     const oneClick = $("blemishOneClick");
-    if (oneClick) oneClick.textContent = "一键人像修图";
+    if (oneClick) oneClick.textContent = "一键自然优化";
     const button = $("blemishBrush");
     if (button) {
       button.textContent = brushing ? "结束点选" : "开始点选";

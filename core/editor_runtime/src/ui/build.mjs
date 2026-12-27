@@ -193,7 +193,7 @@ function validateUiArtifacts({ combinedBody, combinedJs, fullHtml }) {
   const tabNav = inspector.match(/<nav\s+class="tabs">([\s\S]*?)<\/nav>/)?.[1] || '';
   const tabs = Array.from(tabNav.matchAll(/data-inspect="([^"]+)"/g), match => match[1]);
   requireBuildCheck(
-    tabs.join(',') === 'basic,color,audio',
+    tabs.join(',') === 'basic,color,beauty,audio',
     `属性栏标签顺序或数量异常：${tabs.join(',') || '未找到标签'}`,
   );
   requireBuildCheck(
@@ -202,7 +202,7 @@ function validateUiArtifacts({ combinedBody, combinedJs, fullHtml }) {
   );
   requireBuildCheck(!/data-inspect="ai"|id="inspect-ai"/.test(inspector), '属性栏仍包含已移除的 AI 助手页面。');
 
-  for (const pane of ['basic', 'splice', 'color', 'audio']) {
+  for (const pane of ['basic', 'splice', 'color', 'beauty', 'audio']) {
     requireBuildCheck(
       countMatches(inspector, new RegExp(`id="inspect-${pane}"`, 'g')) === 1,
       `属性栏缺少或重复 inspect-${pane} 页面。`,
@@ -949,7 +949,16 @@ export function buildUiHtml() {
   const scriptFiles = fs.readdirSync(path.join(uiDir, 'scripts'))
     .filter(f => f.endsWith('.js'))
     .sort();
+  const videoKitEngineFiles = [
+    'reels-text-direction.js', 'reels-rich-text.js', 'reels-anim-engine.js',
+    'reels-ae-typography.js', 'reels-canvas-renderer.js', 'reels-overlay.js',
+  ];
+  const videoKitEngineScript = videoKitEngineFiles.map(file => {
+    const source = fs.readFileSync(path.join(uiDir, 'vendor/videokit', file), 'utf8');
+    return `(function(){\n${source}\n}).call(window);`;
+  }).join('\n');
   const editKernel=fs.readFileSync(path.join(uiDir,'../edit-decisions.mjs'),'utf8').replaceAll('export function ','function ');
+  const reviewBoundaryKernel=fs.readFileSync(path.join(uiDir,'../review-caption-boundaries.mjs'),'utf8').replaceAll('export function ','function ');
   const comparisonKernel=fs.readFileSync(path.join(uiDir,'../caption-comparison.mjs'),'utf8').replaceAll('export function ','function ');
   const nestedKernel=fs.readFileSync(path.join(uiDir,'../nested-timeline.mjs'),'utf8').replaceAll('export function ','function ');
   const numericKernel=fs.readFileSync(path.join(uiDir,'../numeric-caption-correction.mjs'),'utf8').replaceAll('export function ','function ');
@@ -957,7 +966,7 @@ export function buildUiHtml() {
   const meaningContext=fs.readFileSync(path.join(uiDir,'../caption-meaning-review.mjs'),'utf8').split('export function captionMeaningContext')[1].split('export function parseCaptionMeanings')[0];
   const phraseKernel=fs.readFileSync(path.join(uiDir,'../caption-phrase-reviews.mjs'),'utf8').replaceAll('export function ','function ');
   const mildKernel=fs.readFileSync(path.join(uiDir,'../harmless-caption-correction.mjs'),'utf8').replaceAll('export function ','function ');
-  const combinedJs = reviewDeletionKernel + mildKernel + phraseKernel + editKernel + comparisonKernel + nestedKernel + numericKernel + 'function captionMeaningContext'+meaningContext + scriptFiles
+  const combinedJs = videoKitEngineScript + reviewBoundaryKernel + reviewDeletionKernel + mildKernel + phraseKernel + editKernel + comparisonKernel + nestedKernel + numericKernel + 'function captionMeaningContext'+meaningContext + scriptFiles
     .map(f => fs.readFileSync(path.join(uiDir, 'scripts', f), 'utf8'))
     .join('');
 

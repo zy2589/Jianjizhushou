@@ -1,4 +1,4 @@
-"""Video download assistant with native macOS and Windows integrations."""
+"""Video download assistant with native macOS integrations."""
 import os
 import ctypes
 import html
@@ -61,6 +61,7 @@ _drive_locks = {}
 _drive_completed = {}
 _batch_download_cache = {}
 _batch_download_locks = {}
+_title_preview_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='title-preview')
 VIDEO_SUFFIXES = frozenset({'.mp4', '.m4v', '.mov', '.mkv', '.webm', '.avi', '.mpeg', '.mpg', '.ts',
                            '.flv', '.wmv', '.3gp', '.mts', '.m2ts', '.ogv', '.vob'})
 DENOISE_PRESERVED_STATE = '降噪失败（视频已保留）'
@@ -84,136 +85,23 @@ def try_publish_title_png(design, title, output, resolution, backup_root):
     return None
 
 
-def set_windows_window_app_id(hwnd, app_id):
-    """Set the taskbar identity on the actual top-level window, not only its process."""
-    if os.name != 'nt' or not hwnd:
-        return
-    import ctypes
-    from ctypes import wintypes
-
-    class GUID(ctypes.Structure):
-        _fields_ = [('Data1', wintypes.DWORD), ('Data2', wintypes.WORD),
-                    ('Data3', wintypes.WORD), ('Data4', ctypes.c_ubyte * 8)]
-
-    class PROPERTYKEY(ctypes.Structure):
-        _fields_ = [('fmtid', GUID), ('pid', wintypes.DWORD)]
-
-    class PROPVARIANT(ctypes.Structure):
-        _fields_ = [('vt', wintypes.USHORT), ('reserved1', wintypes.USHORT),
-                    ('reserved2', wintypes.USHORT), ('reserved3', wintypes.USHORT),
-                    ('value', ctypes.c_void_p)]
-
-    class IPropertyStore(ctypes.Structure):
-        pass
-
-    store_ptr = ctypes.POINTER(IPropertyStore)()
-    iid = GUID(0x886D8EEB, 0x8CF2, 0x4446,
-               (ctypes.c_ubyte * 8)(0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99))
-    key = PROPERTYKEY(
-        GUID(0x9F4C2855, 0x9F79, 0x4B39,
-             (ctypes.c_ubyte * 8)(0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3)), 5)
-    shell32 = ctypes.WinDLL('shell32', use_last_error=True)
-    shell32.SHGetPropertyStoreForWindow.argtypes = [wintypes.HWND, ctypes.POINTER(GUID),
-                                                    ctypes.POINTER(ctypes.POINTER(IPropertyStore))]
-    shell32.SHGetPropertyStoreForWindow.restype = ctypes.c_long
-    hr = shell32.SHGetPropertyStoreForWindow(hwnd, ctypes.byref(iid), ctypes.byref(store_ptr))
-    if hr < 0:
-        raise OSError(f'SHGetPropertyStoreForWindow failed: 0x{hr & 0xffffffff:08X}')
-    try:
-        vtable = ctypes.cast(store_ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
-        set_value = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                       ctypes.POINTER(PROPERTYKEY), ctypes.POINTER(PROPVARIANT))(vtable[6])
-        commit = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(vtable[7])
-        string = ctypes.c_wchar_p(app_id)
-        variant = PROPVARIANT(31, 0, 0, 0, ctypes.cast(string, ctypes.c_void_p))
-        hr = set_value(store_ptr, ctypes.byref(key), ctypes.byref(variant))
-        if hr < 0:
-            raise OSError(f'IPropertyStore.SetValue failed: 0x{hr & 0xffffffff:08X}')
-        hr = commit(store_ptr)
-        if hr < 0:
-            raise OSError(f'IPropertyStore.Commit failed: 0x{hr & 0xffffffff:08X}')
-    finally:
-        release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(
-            ctypes.cast(store_ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents[2])
-        release(store_ptr)
+def _render_title_preview_image(template, title, language, resolution):
+    """Lay out and rasterize a title off the Tk thread."""
+    from local_design import replace_title, render
+    from PIL import Image
+    design=replace_title(template,title,language)
+    lines=[''.join(run['text'] for run in line['runs']) for line in design['lines']]
+    image=render(design,output_size=resolution,preview=True)
+    image.thumbnail((180,320),Image.Resampling.BOX if design.get('theme')=='黑天' else Image.Resampling.LANCZOS)
+    return lines,image,design.get('_title_preview_warning')
 
 
-_windows_taskbar_icon_handles = []
 
 
-def set_windows_window_icon(hwnd, icon_path):
-    """Set both native window icons so the taskbar cannot fall back to pythonw.exe."""
-    if os.name != 'nt' or not hwnd or not Path(icon_path).is_file():
-        return
-    import ctypes
-    from ctypes import wintypes
-    user32 = ctypes.WinDLL('user32', use_last_error=True)
-    user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
-                                  ctypes.c_int, ctypes.c_int, wintypes.UINT]
-    user32.LoadImageW.restype = wintypes.HANDLE
-    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
-                                    ctypes.c_size_t, ctypes.c_ssize_t]
-    user32.SendMessageW.restype = ctypes.c_ssize_t
-    image_icon = 1
-    load_from_file_default_size = 0x10 | 0x40
-    icon = user32.LoadImageW(None, str(icon_path), image_icon, 0, 0,
-                             load_from_file_default_size)
-    if not icon:
-        raise ctypes.WinError(ctypes.get_last_error())
-    # WM_SETICON: ICON_BIG=1 and ICON_SMALL=0. Keep the HICON alive for the window lifetime.
-    user32.SendMessageW(hwnd, 0x0080, 1, icon)
-    user32.SendMessageW(hwnd, 0x0080, 0, icon)
-    _windows_taskbar_icon_handles.append(icon)
 
 
-class ManualMinimizeOnly:
-    """Allow minimization from the caption button, block keyboard/taskbar commands."""
-    WM_SYSCOMMAND = 0x0112
-    WM_NCLBUTTONDOWN = 0x00A1
-    SC_MINIMIZE = 0xF020
-    HTMINBUTTON = 8
 
-    def __init__(self, root):
-        import ctypes
-        from ctypes import wintypes
-        self.comctl32 = ctypes.WinDLL('comctl32', use_last_error=True)
-        user32 = ctypes.WinDLL('user32', use_last_error=True)
-        user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-        user32.GetAncestor.restype = wintypes.HWND
-        self.hwnd = user32.GetAncestor(root.winfo_id(), 2) or root.winfo_id()
-        self.subclass_id = id(self)
-        self.min_button_at = 0.0
-        self.SUBCLASSPROC = ctypes.WINFUNCTYPE(
-            ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, ctypes.c_size_t,
-            ctypes.c_ssize_t, ctypes.c_size_t, ctypes.c_size_t)
-        self.comctl32.DefSubclassProc.argtypes = [wintypes.HWND, wintypes.UINT,
-                                                  ctypes.c_size_t, ctypes.c_ssize_t]
-        self.comctl32.DefSubclassProc.restype = ctypes.c_ssize_t
-        self.comctl32.SetWindowSubclass.argtypes = [wintypes.HWND, self.SUBCLASSPROC,
-                                                     ctypes.c_size_t, ctypes.c_size_t]
-        self.comctl32.SetWindowSubclass.restype = wintypes.BOOL
-        self.comctl32.RemoveWindowSubclass.argtypes = [wintypes.HWND, self.SUBCLASSPROC,
-                                                        ctypes.c_size_t]
-        self.comctl32.RemoveWindowSubclass.restype = wintypes.BOOL
-        self.callback = self.SUBCLASSPROC(self._window_proc)
-        if not self.comctl32.SetWindowSubclass(self.hwnd, self.callback, self.subclass_id, 0):
-            raise ctypes.WinError(ctypes.get_last_error())
 
-    def _window_proc(self, hwnd, message, wparam, lparam, subclass_id, reference):
-        import time
-        if message == self.WM_NCLBUTTONDOWN and wparam == self.HTMINBUTTON:
-            self.min_button_at = time.monotonic()
-        elif message == self.WM_SYSCOMMAND and (wparam & 0xFFF0) == self.SC_MINIMIZE:
-            # Only the native caption-button click is paired with this hit-test message.
-            if time.monotonic() - self.min_button_at > 1.0:
-                return 0
-            self.min_button_at = 0.0
-        return self.comctl32.DefSubclassProc(hwnd, message, wparam, lparam)
-
-    def uninstall(self):
-        if self.hwnd:
-            self.comctl32.RemoveWindowSubclass(self.hwnd, self.callback, self.subclass_id)
-            self.hwnd = None
 
 
 def validate_canva_url(url):
@@ -285,7 +173,7 @@ def drive_error_with_browser_link(error, url):
         guidance = ('\nGoogle Drive 返回了 HTTP 404。链接可能输入有误、文件已删除，或当前访问方式没有查看权限；'
                     '请核对分享链接，并确认文件所有者允许当前账号访问。')
     elif 'winerror 10013' in lowered or 'wsaeacces' in lowered:
-        guidance = ('\nWindows 拒绝了此程序连接 Google Drive 的 HTTPS 请求。请检查 Windows 防火墙或安全软件中“剪辑助手.exe”'
+        guidance = ('\n系统或安全软件阻止了此程序连接 Google Drive 的 HTTPS 请求。请检查当前 Mac 的网络权限、代理和安全软件'
                     '的出站网络规则，以及单位/路由器的网络策略；保持防护开启，不要关闭防火墙来绕过拦截。')
     elif any(marker in lowered for marker in ('too many users have viewed or downloaded', 'download quota', 'quota exceeded')):
         guidance = '\nGoogle Drive 下载配额已耗尽，请稍后重试，或让文件所有者复制文件并提供新链接。'
@@ -381,7 +269,7 @@ def gdrive_confirmation_fallback(url, cookie='', timeout=(20, 120)):
         return addresses
 
     session = requests.Session()
-    session.headers['User-Agent'] = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+    session.headers['User-Agent'] = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
                                      'AppleWebKit/537.36 (KHTML, like Gecko) '
                                      'Chrome/131.0.0.0 Safari/537.36')
     if cookie:
@@ -733,11 +621,7 @@ def clipboard_link_groups(fragment):
 def _clipboard_diagnostic(message):
     """Write clipboard diagnostics without storing clipboard contents or URLs."""
     try:
-        if sys.platform == 'darwin':
-            log_dir = Path.home() / 'Library' / 'Logs' / '剪辑助手'
-        else:
-            profile = Path(os.environ.get('USERPROFILE') or Path.home())
-            log_dir = profile / 'Documents' / 'ChatGPT' / '剪辑助手' / '用户数据' / '运行配置' / 'logs'
+        log_dir = Path.home() / 'Library' / 'Logs' / '剪辑助手'
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / ('clipboard-' + datetime.now().strftime('%Y%m%d') + '.log')
         with log_path.open('a', encoding='utf-8') as stream:
@@ -844,18 +728,17 @@ def _sheets_clipboard_json_fragment(raw, plain_text=''):
 
 def read_clipboard_text(widget):
     """Use Cocoa Unicode text on macOS instead of Tk's legacy text conversion."""
-    if sys.platform == 'darwin':
-        try:
-            from AppKit import NSPasteboard
-            board = NSPasteboard.generalPasteboard()
-            for kind in ('public.utf8-plain-text', 'public.utf16-plain-text', 'public.utf16-external-plain-text', 'NSStringPboardType', 'public.url'):
-                value = board.stringForType_(kind)
-                if value is not None:
-                    return unicode_text(value)
-        except ValueError:
-            raise
-        except Exception:
-            _clipboard_diagnostic('mac_plain_read_failed')
+    try:
+        from AppKit import NSPasteboard
+        board = NSPasteboard.generalPasteboard()
+        for kind in ('public.utf8-plain-text', 'public.utf16-plain-text', 'public.utf16-external-plain-text', 'NSStringPboardType', 'public.url'):
+            value = board.stringForType_(kind)
+            if value is not None:
+                return unicode_text(value)
+    except ValueError:
+        raise
+    except Exception:
+        _clipboard_diagnostic('mac_plain_read_failed')
     return unicode_text(widget.clipboard_get())
 
 
@@ -879,85 +762,8 @@ def _read_macos_clipboard_html():
 
 
 def read_clipboard_html():
-    """Read rich Windows clipboard HTML, with a Google Sheets link-chip fallback."""
-    if sys.platform == 'darwin':
-        return _read_macos_clipboard_html()
-    if os.name != 'nt':
-        return ''
-    import ctypes
-    from ctypes import wintypes
-
-    user32 = ctypes.WinDLL('user32', use_last_error=True)
-    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    user32.OpenClipboard.argtypes = [wintypes.HWND]
-    user32.OpenClipboard.restype = wintypes.BOOL
-    user32.CloseClipboard.argtypes = []
-    user32.CloseClipboard.restype = wintypes.BOOL
-    user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
-    user32.RegisterClipboardFormatW.restype = wintypes.UINT
-    user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
-    user32.EnumClipboardFormats.restype = wintypes.UINT
-    user32.GetClipboardFormatNameW.argtypes = [wintypes.UINT, wintypes.LPWSTR, ctypes.c_int]
-    user32.GetClipboardFormatNameW.restype = ctypes.c_int
-    user32.GetClipboardData.argtypes = [wintypes.UINT]
-    user32.GetClipboardData.restype = wintypes.HANDLE
-    kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
-    kernel32.GlobalSize.restype = ctypes.c_size_t
-    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
-    kernel32.GlobalLock.restype = ctypes.c_void_p
-    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
-    kernel32.GlobalUnlock.restype = wintypes.BOOL
-
-    if not user32.OpenClipboard(None):
-        _clipboard_diagnostic('open_failed')
-        return ''
-    try:
-        available = []
-        current = 0
-        while True:
-            current = user32.EnumClipboardFormats(current)
-            if not current:
-                break
-            available.append((current, _clipboard_format_label(user32, current)))
-            if len(available) >= 100:
-                break
-
-        registered = {
-            name: user32.RegisterClipboardFormatW(name)
-            for name in ('HTML Format', 'text/html',
-                         'application/x-vnd.google-spreadsheet-compact-table+json')
-        }
-        present_ids = {format_id for format_id, _ in available}
-        sizes = []
-        candidates = []
-        for name, format_id in registered.items():
-            if not format_id or format_id not in present_ids:
-                continue
-            raw = _clipboard_bytes(user32, kernel32, format_id)
-            sizes.append(f'{name}:{len(raw)}')
-            if name in ('HTML Format', 'text/html'):
-                fragment = _decode_clipboard_html(raw, cf_html=(name == 'HTML Format'))
-                if fragment:
-                    candidates.append((fragment, len(extract_urls(fragment))))
-            else:
-                fragment = _sheets_clipboard_json_fragment(raw)
-                if fragment:
-                    candidates.append((fragment, len(_clipboard_json_urls(raw))))
-
-        # Prefer a rich HTML fragment which contains hrefs. If the HTML format
-        # only carries visible labels, use the private Sheets payload instead.
-        candidates.sort(key=lambda item: item[1], reverse=True)
-        chosen = candidates[0] if candidates else ('', 0)
-        labels = ','.join(label for _, label in available)
-        _clipboard_diagnostic(
-            f'read formats=[{labels}] sizes=[{",".join(sizes)}] '
-            f'rich_links={chosen[1]} result={"rich" if chosen[1] else "plain_only"}')
-        return chosen[0]
-    except (OSError, ValueError, ctypes.ArgumentError):
-        _clipboard_diagnostic('read_failed')
-        return ''
-    finally:
-        user32.CloseClipboard()
+    """Read native macOS clipboard HTML, with a Google Sheets link-chip fallback."""
+    return _read_macos_clipboard_html()
 
 
 def task_rows(base, rows):
@@ -1313,10 +1119,8 @@ class App:
         self.theme = tk.StringVar(value='白天')
         self.layout = tk.StringVar(value='自动')
         self.resolution = tk.StringVar(value='1080x1920')
-        try:
-            saved_denoise = max(0, min(100, int(saved_settings.get('denoise_strength', 30))))
-        except (TypeError, ValueError):
-            saved_denoise = 30
+        from app_settings import download_denoise_initial
+        saved_denoise=download_denoise_initial(saved_settings)
         self.global_denoise = tk.IntVar(value=saved_denoise)
         self._denoise_save_after = None
         if not self.embedded:
@@ -1328,19 +1132,22 @@ class App:
         style = ttk.Style(root)
         if not self.embedded:
             style.theme_use('clam')
-            style.configure('.', font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI', 10))
+            style.configure('.', font=(('Helvetica'), 10))
             style.configure('TButton', padding=3)
         topbar = ttk.Frame(self.host, padding=(10, 3), style='Toolbar.TFrame')
         topbar.pack(fill='x')
         ttk.Label(topbar, text='下载任务', style='Toolbar.TLabel',
-                  font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI', 10, 'bold')).pack(side='left', padx=6)
+                  font=(('Helvetica'), 10, 'bold')).pack(side='left', padx=6)
         self.refresh_button = ttk.Button(topbar, text='刷新', command=self.refresh_task_list,
                                          takefocus=False)
         self.refresh_button.pack(side='right', padx=(0, 6))
+        self._compact_bulk_button=ttk.Button(topbar,text='批量链接…',command=self._edit_bulk_links)
+        self._task_compact=False
         self.refresh_feedback_after = None
         panel = ttk.Frame(self.host, padding=(16, 12))
         panel.pack(fill='both', expand=True)
         header = ttk.Frame(panel)
+        self._task_header=header
         header.pack(fill='x')
         label_row = ttk.Frame(header)
         label_row.pack(fill='x')
@@ -1354,13 +1161,14 @@ class App:
             text_row, height=3, width=1, wrap='word',
             background=dark_palette['field'], foreground=dark_palette['fg'],
             insertbackground=dark_palette['fg'], selectbackground=dark_palette['select'],
-            selectforeground='#ffffff', font=('Helvetica' if sys.platform == 'darwin' else 'Segoe UI', 10), undo=True,
+            selectforeground='#ffffff', font=(('Helvetica'), 10), undo=True,
             relief='flat', borderwidth=0, highlightthickness=1,
             highlightbackground=dark_palette['border'],
             highlightcolor=dark_palette['border'], padx=10, pady=8,
         )
         self.bulk_text.pack(side='left', fill='x', expand=True)
         row = ttk.Frame(panel)
+        self._task_save_row=row
         row.pack(fill='x', pady=(12, 8))
         self.base = tk.StringVar(value=str(Path.home() / 'Downloads'))
         ttk.Label(row, text='保存位置', style='Muted.TLabel', width=7).pack(side='left')
@@ -1388,7 +1196,7 @@ class App:
         self.denoise_scale.bind('<KeyRelease>',lambda _event:self._flush_global_denoise(),add='+')
         bind_scale_wheel(self.denoise_scale, step=1)
         ToolTip(self.denoise_scale, '剪辑页和下载区共用同一个 DeepFilterNet 引擎；这里设置全局强度，每行也可单独覆盖。')
-        self.denoise_label = ttk.Label(noise_row, text='30%', width=5, style='Muted.TLabel')
+        self.denoise_label = ttk.Label(noise_row, text='0%', width=5, style='Muted.TLabel')
         self.denoise_label.configure(text=f'{self.global_denoise.get()}%')
         self.denoise_label.pack(side='left')
         ttk.Label(noise_row, text='每行可单独设置', style='Muted.TLabel').pack(side='left', padx=(8, 0))
@@ -1420,16 +1228,34 @@ class App:
         self.title_preview_palette=None;self.title_preview_background_palette=None;self.title_preview_hint=None
         self.title_preview_after=None;self.title_preview_hide_after=None
         self.title_preview_render_after=None;self.title_preview_anchor_rect=None
+        self.title_preview_generation=0;self.title_preview_poll=None;self.title_preview_future=None
         for variable in (self.theme,self.layout,self.resolution):
             variable.trace_add('write',lambda *_:self.refresh_active_title_preview())
         table=ttk.Frame(task_content);table.pack(fill='both',expand=True)
         self.task_table=table
-        table.grid_rowconfigure(0,weight=1)
+        table.grid_rowconfigure(1,weight=1)
         table.grid_columnconfigure(0,weight=1)
-        self.row_form=ttk.Frame(table)
-        self.row_form.grid(row=0,column=0,sticky='nsew')
+        self.task_header_canvas=tk.Canvas(table,bd=0,highlightthickness=0,background=PALETTES['深色']['bg'],height=30,width=1,xscrollincrement=1)
+        self.task_header_canvas.grid(row=0,column=0,sticky='ew')
+        self.task_header_form=ttk.Frame(self.task_header_canvas)
+        self._task_header_window=self.task_header_canvas.create_window(0,0,window=self.task_header_form,anchor='nw')
+        self.task_canvas=tk.Canvas(table,bd=0,highlightthickness=0,
+            background=PALETTES['深色']['bg'],width=1,height=1,
+            xscrollincrement=1,yscrollincrement=1)
+        self.task_canvas.grid(row=1,column=0,sticky='nsew')
+        self.row_form=ttk.Frame(self.task_canvas)
+        self._task_canvas_window=self.task_canvas.create_window(0,0,window=self.row_form,anchor='nw')
+        self._task_layout_after=None
+        self._task_layout_bucket=None
+        table.bind('<Configure>',self._schedule_task_layout,add='+')
+        self.row_form.bind('<Configure>',self._schedule_task_layout,add='+')
+        self._task_wheel_binding=root.bind('<MouseWheel>',self._scroll_task_table,add='+')
+        self._task_focus_binding=root.bind('<FocusIn>',self._focus_task_cell,add='+')
+        self._task_scroll_tag='TaskScroll_'+str(self.host)
+        self._task_scroll_command=root.bind_class(self._task_scroll_tag,'<MouseWheel>',self._scroll_task_table)
         for column,(weight,minimum) in enumerate(zip(column_weights,column_minimums)):
             self.row_form.columnconfigure(column,weight=weight,minsize=minimum)
+            self.task_header_form.columnconfigure(column,weight=weight,minsize=minimum)
         self.column_refresh_buttons=[]
         refresh_fields={
             2:('name','人名'),
@@ -1441,7 +1267,7 @@ class App:
         for column, text in enumerate(('建工程', '序号', '人名', '号码', '视频名称', '正确文案', '视频链接', '语言', '降噪', '进度', '清空')):
             if column in refresh_fields:
                 field,label_text=refresh_fields[column]
-                header_cell=ttk.Frame(self.row_form)
+                header_cell=ttk.Frame(self.task_header_form)
                 header_cell.grid(row=0,column=column,sticky='nsew',padx=4,pady=(0,8))
                 header_group=ttk.Frame(header_cell)
                 header_group.pack(anchor='center')
@@ -1453,7 +1279,7 @@ class App:
                 ToolTip(button,f'清空“{label_text}”整列内容；不影响其他列，可用 {command_label()}Z 恢复。')
                 self.column_refresh_buttons.append(button)
             else:
-                ttk.Label(self.row_form, text=text, style='Muted.TLabel').grid(
+                ttk.Label(self.task_header_form, text=text, style='Muted.TLabel').grid(
                     row=0, column=column, sticky='w', padx=4, pady=(0, 8))
         self.rows_ready = False
         self.row_build_after = None
@@ -1483,9 +1309,8 @@ class App:
         more, menu = icon_menu(topbar, 'more', '更多设置')
         # On Mac this menu uses text, so it must match the adjacent text button
         # rather than the larger icon font. Reserve space for '已刷新' too.
-        if sys.platform == 'darwin':
-            more.configure(style='TButton', width=6)
-            self.refresh_button.configure(style='TButton', width=6)
+        more.configure(style='TButton', width=6)
+        self.refresh_button.configure(style='TButton', width=6)
         self.more_button=more
         more.pack(side='right')
         browser_login = DarkPopupMenu(menu, PALETTES['深色'])
@@ -1535,10 +1360,9 @@ class App:
         self.bind_mac_paste(self.bulk_text)
         for widget in [self.bulk_text, *self.input_entries, *self.title_layout_picks, *self.denoise_picks]:
             widget.bind('<Control-z>', lambda event: self.restore_edit(False))
-            if sys.platform == 'darwin':
-                widget.bind('<Command-z>', lambda event: self.restore_edit(False))
-                widget.bind('<Command-Shift-Z>', lambda event: self.restore_edit(True))
-                widget.bind('<Command-a>', self.select_all)
+            widget.bind('<Command-z>', lambda event: self.restore_edit(False))
+            widget.bind('<Command-Shift-Z>', lambda event: self.restore_edit(True))
+            widget.bind('<Command-a>', self.select_all)
             widget.bind('<Control-y>', lambda event: self.restore_edit(True))
             widget.bind('<Control-Shift-Z>', lambda event: self.restore_edit(True))
             widget.bind('<Control-a>', self.select_all)
@@ -1588,6 +1412,10 @@ class App:
             return
         self.view_active = active
         if not self.view_active:
+            dialog=getattr(self,'_title_color_dialog',None)
+            if dialog is not None:
+                try:dialog.destroy()
+                except tk.TclError:pass
             # Native Tk menus are separate popup windows. If navigation hides
             # the downloader while a cascade is open, it can remain on-screen
             # at its old coordinates over the editor or project home.
@@ -1611,7 +1439,7 @@ class App:
     def _save_global_denoise(self):
         self._denoise_save_after=None
         try:
-            update_settings(self.settings_path,denoise_strength=max(0,min(100,int(self.global_denoise.get()))))
+            update_settings(self.settings_path,denoise_strength=max(0,min(100,int(self.global_denoise.get()))),download_denoise_default_policy=1)
         except OSError as exc:
             if hasattr(self,'status'):
                 try:self.status.configure(text=f'全局降噪参数未能保存：{exc}')
@@ -1645,10 +1473,120 @@ class App:
         except Exception as exc:
             messagebox.showerror('无法打开抠图区域', str(exc), parent=self.root)
 
+    def _schedule_task_layout(self,event=None):
+        if self._task_layout_after is not None:
+            try:self.root.after_cancel(self._task_layout_after)
+            except tk.TclError:pass
+        self._task_layout_after=self.root.after(60,self._layout_task_table)
+
+    def _layout_task_table(self):
+        self._task_layout_after=None
+        if self._stopped:return
+        compact=self.host.winfo_height()<520
+        if compact!=self._task_compact:
+            self._task_compact=compact
+            if compact:
+                self._task_header.pack_forget()
+                self._compact_bulk_button.pack(side='left',padx=6)
+            else:
+                self._task_header.pack(before=self._task_save_row,fill='x')
+                self._compact_bulk_button.pack_forget()
+        width=self.task_table.winfo_width()
+        bucket=2 if width>=1120 else 1 if width>=900 else 0
+        minimums=((24,28,38,50,64,72,64,54,40,74,38),
+                  (28,34,52,70,72,120,90,68,52,115,42),
+                  (34,44,75,96,110,210,150,78,64,145,46))[bucket]
+        minimums=tuple(max(value,max((widget.winfo_reqwidth()+8 for widget in self.task_header_form.grid_slaves(column=index)),default=0)) for index,value in enumerate(minimums))
+        if bucket!=self._task_layout_bucket:
+            self._task_layout_bucket=bucket
+            for column,minimum in enumerate(minimums):
+                self.row_form.columnconfigure(column,minsize=minimum)
+        canvas=self.task_canvas
+        content_width=max(width,sum(minimums)+66)
+        if int(canvas.itemcget(self._task_canvas_window,'width') or 0)!=content_width:
+            canvas.itemconfigure(self._task_canvas_window,width=content_width)
+        content_height=self.row_form.winfo_reqheight()
+        canvas.configure(scrollregion=(0,0,content_width,max(canvas.winfo_height(),content_height)))
+        if content_height<=canvas.winfo_height():canvas.yview_moveto(0)
+        self.task_header_canvas.itemconfigure(self._task_header_window,width=content_width)
+        self.row_form.update_idletasks()
+        for column in range(11):
+            self.task_header_form.columnconfigure(column,weight=0,minsize=self.row_form.grid_bbox(column,0)[2])
+        header_height=max(28,self.task_header_form.winfo_reqheight())
+        self.task_header_canvas.configure(height=header_height,scrollregion=(0,0,content_width,header_height))
+        self.task_header_canvas.xview_moveto(canvas.xview()[0])
+
+    def _edit_bulk_links(self):
+        dialog=tk.Toplevel(self.root);dialog.title('批量链接')
+        dialog.transient(self.root);dialog.geometry('560x300')
+        text=tk.Text(dialog,wrap='word',height=6)
+        text.pack(fill='both',expand=True,padx=12,pady=12)
+        text.insert('1.0',self.bulk_text.get('1.0','end-1c'))
+        buttons=ttk.Frame(dialog);buttons.pack(fill='x',padx=12,pady=(0,12))
+        def apply():
+            self.bulk_text.delete('1.0','end')
+            self.bulk_text.insert('1.0',text.get('1.0','end-1c'))
+            dialog.destroy();self.fill_bulk_links()
+        ttk.Button(buttons,text='识别并填入',command=apply).pack(side='right')
+        ttk.Button(buttons,text='取消',command=dialog.destroy).pack(side='right',padx=8)
+        apply_appearance(dialog,'深色')
+        dialog.grab_set();text.focus_set();dialog.wait_window()
+
+    def _in_task_table(self,widget):
+        while widget is not None:
+            if widget is self.task_table:return True
+            widget=getattr(widget,'master',None)
+        return False
+
+    def _tag_task_scroll_widgets(self,widget):
+        tags=widget.bindtags()
+        if self._task_scroll_tag not in tags:
+            widget.bindtags((self._task_scroll_tag,*tags))
+        for child in widget.winfo_children():self._tag_task_scroll_widgets(child)
+
+    def _scroll_task_table(self,event):
+        if self._stopped or not self._in_task_table(event.widget):return
+        # Don't change a combobox/slider while scrolling through task rows.
+        delta=int(getattr(event,'delta',0))
+        if not delta:return
+        pixels=-delta*3
+        if getattr(event,'state',0)&1:self.task_canvas.xview_scroll(pixels,'units')
+        # The twelve task rows are fixed. Consume vertical wheel events before
+        # entry/combobox class bindings so neither the table nor cell values jump.
+        self.task_header_canvas.xview_moveto(self.task_canvas.xview()[0])
+        return 'break'
+
+    def _focus_task_cell(self,event):
+        if self._stopped or not self._in_task_table(event.widget):return
+        canvas=self.task_canvas;widget=event.widget
+        for axis in ('x','y'):
+            start=getattr(widget,'winfo_root'+axis)()-getattr(self.row_form,'winfo_root'+axis)()
+            size=widget.winfo_width() if axis=='x' else widget.winfo_height()
+            extent=canvas.winfo_width() if axis=='x' else canvas.winfo_height()
+            top=canvas.canvasx(0) if axis=='x' else canvas.canvasy(0)
+            total=self.row_form.winfo_width() if axis=='x' else self.row_form.winfo_reqheight()
+            if axis=='y' and total<=extent:
+                canvas.yview_moveto(0);continue
+            target=start if start<top else start+size-extent if start+size>top+extent else None
+            if target is not None and total>0:
+                getattr(canvas,axis+'view_moveto')(max(0,target/total))
+        self.task_header_canvas.xview_moveto(canvas.xview()[0])
+
     def destroy_embedded(self):
         if not self.embedded or self._stopped:
             return
         self._stopped = True
+        for sequence,attribute in (('<MouseWheel>','_task_wheel_binding'),('<FocusIn>','_task_focus_binding')):
+            binding=getattr(self,attribute,None)
+            if binding:self.root.unbind(sequence,binding)
+        tag=getattr(self,'_task_scroll_tag',None)
+        if tag:
+            self.root.unbind_class(tag,'<MouseWheel>')
+            self.root.deletecommand(self._task_scroll_command)
+        if self._task_layout_after is not None:
+            try:self.root.after_cancel(self._task_layout_after)
+            except tk.TclError:pass
+            self._task_layout_after=None
         if self._script_edit_after is not None:
             try:self.root.after_cancel(self._script_edit_after)
             except tk.TclError:pass
@@ -1728,6 +1666,7 @@ class App:
         title_cell.grid(row=grid_row+1,column=4,sticky='ew',padx=3,pady=4)
         title_cell.columnconfigure(0,weight=1)
         title_entry=ttk.Entry(title_cell,textvariable=title,width=10,justify='left',style='Cell.TEntry')
+        title_entry.configure(exportselection=False)
         title_entry.grid(row=0,column=0,sticky='ew')
         title_entry.bind('<<Paste>>',lambda event,i=index:self.paste_column_values(event,i,'title'),add='+')
         self.title_entries[index]=title_entry
@@ -1795,18 +1734,21 @@ class App:
             script.trace_add('write',lambda *_:self._schedule_script_edit())
             for widget in (name_entry,phone_entry,title_entry,script_entry,link_entry,page_entry):
                 widget.bind('<Control-z>',lambda event:self.restore_edit(False))
-                if sys.platform == 'darwin':
-                    widget.bind('<Command-z>',lambda event:self.restore_edit(False))
-                    widget.bind('<Command-Shift-Z>',lambda event:self.restore_edit(True))
-                    widget.bind('<Command-a>',self.select_all)
+                widget.bind('<Command-z>', lambda event: self.restore_edit(False))
+                widget.bind('<Command-Shift-Z>', lambda event: self.restore_edit(True))
+                widget.bind('<Command-a>', self.select_all)
                 widget.bind('<Control-y>',lambda event:self.restore_edit(True))
                 widget.bind('<Control-Shift-Z>',lambda event:self.restore_edit(True))
                 widget.bind('<Control-a>',self.select_all)
                 widget.bind('<FocusOut>',lambda event:event.widget.xview_moveto(0),add='+')
                 widget.bind('<<Paste>>',lambda event,w=widget:self.root.after(10,lambda:w.xview_moveto(0)),add='+')
+        self._tag_task_scroll_widgets(self.row_form)
+        self._schedule_task_layout()
         return index
 
     def schedule_title_preview(self,index,delay=280):
+        if not getattr(self,'view_active',True) or getattr(self,'_stopped',False):return
+        if getattr(self,'_title_color_dialog_open',False):return
         if self.title_preview_hide_after is not None:
             try:self.root.after_cancel(self.title_preview_hide_after)
             except tk.TclError:pass
@@ -2001,9 +1943,36 @@ class App:
                 self.title_selection_ranges[index]=(entry.index('sel.first'),entry.index('sel.last'))
         except (tk.TclError,IndexError):pass
 
+    def _capture_manual_title_selection(self,index):
+        editor=self.title_preview_manual_text
+        if (index is None or index!=self.title_preview_index or editor is None
+                or not editor.winfo_exists()):return
+        try:
+            selected_text=editor.get('sel.first','sel.last')
+            if not selected_text:return
+            start_count=editor.count('1.0','sel.first','chars')
+            end_count=editor.count('1.0','sel.last','chars')
+            start=int(start_count[0] if start_count else 0)
+            end=int(end_count[0] if end_count else start)
+            displayed=editor.get('1.0','end-1c')
+            source=self.rows[index][1].get()
+            mapped=[]
+            for old_start,new_start,length in difflib.SequenceMatcher(
+                    a=displayed,b=source,autojunk=False).get_matching_blocks():
+                left=max(start,old_start);right=min(end,old_start+length)
+                if left<right:
+                    mapped.extend(range(new_start+left-old_start,new_start+right-old_start))
+            if mapped:self.title_selection_ranges[index]=(min(mapped),max(mapped)+1)
+        except (tk.TclError,IndexError,TypeError,ValueError):pass
+
     def _apply_title_color(self,index,color):
         if index is None:return
-        self._capture_title_selection(index)
+        # A native color dialog moves keyboard focus away from the Entry. Keep
+        # the last captured range and only refresh it when an Entry owns focus.
+        try:
+            focused=self.root.focus_get()
+            if focused is self.title_entries[index]:self._capture_title_selection(index)
+        except (AttributeError,tk.TclError):pass
         selected=self.title_selection_ranges[index]
         if not selected or selected[0]>=selected[1]:
             self.status.configure(text='先在“视频名称”中选中要改色的单词或字母，再点颜色色块。')
@@ -2018,22 +1987,70 @@ class App:
                 if old_start<start:updated.append((old_start,start,old_color))
                 if old_end>end:updated.append((end,old_end,old_color))
         updated.append((start,end,color))
-        self.record_edit()
         self.title_color_ranges[index]=self._merge_title_ranges(updated)
         self.record_edit()
         self.refresh_title_preview(index)
 
     def _add_title_color(self):
+        if not getattr(self,'view_active',True) or getattr(self,'_stopped',False):return
+        if getattr(self,'_title_color_dialog_open',False):return
         if not self.title_preview_popup or not self.title_preview_popup.winfo_exists():return
-        from color_picker import askcolor
-        _,chosen=askcolor(parent=self.title_preview_popup)
+        if self.title_preview_index is None:return
+        try:
+            focused=self.root.focus_get()
+            if focused is self.title_entries[self.title_preview_index]:
+                self._capture_title_selection(self.title_preview_index)
+        except (AttributeError,IndexError,tk.TclError):pass
+        self._title_color_dialog_open=True
+        for attribute in ('title_preview_after','title_preview_render_after','title_preview_hide_after'):
+            job=getattr(self,attribute,None)
+            if job is not None:
+                try:self.root.after_cancel(job)
+                except tk.TclError:pass
+                setattr(self,attribute,None)
+        popup=self.title_preview_popup
+        try:
+            from color_picker import askcolor
+            popup.withdraw()
+            # The preview is an overrideredirect Toplevel. On macOS, parenting
+            # the native color panel to it can leave the panel behind the
+            # preview while Tk waits for the modal result. The real app window
+            # is a stable owner for the system panel.
+            _,chosen=askcolor(parent=self.root,on_open=lambda window:setattr(self,'_title_color_dialog',window))
+        except Exception as exc:
+            self.status.configure(text=f'颜色选择器未能打开：{exc}')
+            return
+        finally:
+            self._title_color_dialog=None
+            self._title_color_dialog_open=False
+            try:
+                if (getattr(self,'view_active',True) and not getattr(self,'_stopped',False)
+                        and popup is self.title_preview_popup and popup.winfo_exists()):
+                    popup.deiconify()
+                    popup.lift()
+                    self._queue_title_preview_render(self.title_preview_index,popup)
+            except tk.TclError:pass
         if not chosen:return
         chosen=chosen.lower()
-        if chosen not in self.title_color_swatches:
-            self.title_color_swatches=[chosen,*self.title_color_swatches][:16]
-            update_settings(self.settings_path,title_preview_colors=self.title_color_swatches)
+        self.title_color_swatches=[chosen,*[value for value in self.title_color_swatches if value!=chosen]][:16]
         self._render_title_color_swatches()
-        self._apply_title_color(self.title_preview_index,chosen)
+        try:
+            update_settings(self.settings_path,title_preview_colors=self.title_color_swatches)
+        except OSError as exc:
+            self.status.configure(text=f'颜色已加入色板，但保存失败：{exc}')
+            return
+        self.status.configure(text=f'已添加颜色 {chosen}；选中文字后点击该色块即可应用。')
+
+    def _schedule_add_title_color(self):
+        if getattr(self,'_title_color_dialog_open',False) or getattr(self,'_title_color_dialog_pending',False):
+            return 'break'
+        self._title_color_dialog_pending=True
+        def open_picker():
+            self._title_color_dialog_pending=False
+            self._add_title_color()
+        try:self.root.after_idle(open_picker)
+        except tk.TclError:self._title_color_dialog_pending=False
+        return 'break'
 
     def _remove_title_color(self,color):
         self.title_color_swatches=[value for value in self.title_color_swatches if value!=color]
@@ -2053,15 +2070,14 @@ class App:
             chip.bind('<Return>',lambda _event,chosen=color:self._apply_title_color(self.title_preview_index,chosen))
             chip.bind('<space>',lambda _event,chosen=color:self._apply_title_color(self.title_preview_index,chosen))
             chip.bind('<Button-3>',lambda _event,chosen=color:self._remove_title_color(chosen))
-            if sys.platform == 'darwin':
-                chip.bind('<Button-2>',lambda _event,chosen=color:self._remove_title_color(chosen))
-                chip.bind('<Control-Button-1>',lambda _event,chosen=color:self._remove_title_color(chosen))
+            chip.bind('<Button-2>', lambda _event, chosen=color: self._remove_title_color(chosen))
+            chip.bind('<Control-Button-1>', lambda _event, chosen=color: self._remove_title_color(chosen))
         add=tk.Canvas(panel,width=42,height=24,background='#292d31',
                       bd=0,highlightthickness=1,highlightbackground='#555b63',
                       cursor='hand2',takefocus=True)
         add.create_text(21,12,text='+',fill='#f0f2f4',font=('Helvetica',16))
-        add.bind('<Button-1>',lambda _event:self._add_title_color())
-        add.bind('<Return>',lambda _event:self._add_title_color())
+        add.bind('<Button-1>',lambda _event:self._schedule_add_title_color())
+        add.bind('<Return>',lambda _event:self._schedule_add_title_color())
         add.grid(row=0,column=8,rowspan=2,padx=(5,0),sticky='ns')
 
     def _title_font_changed(self,_event=None):
@@ -2102,6 +2118,11 @@ class App:
         ]
         return result
 
+    def _title_preview_snapshot(self,index,raw_title):
+        """Build one detached layout input for both preview and line editor."""
+        design=self.title_preview_design(index,allow_title_only=True)
+        return self._decorate_title_design(design,index,raw_title)
+
     def refresh_active_title_preview(self):
         self.refresh_title_preview(self.title_preview_index)
 
@@ -2111,6 +2132,7 @@ class App:
         self.hide_title_preview()
 
     def _title_editor_outside_click(self,event):
+        if getattr(self,'_title_color_dialog_open',False):return
         popup=self.title_preview_popup
         if popup is None or self.title_preview_index is None:return
         widget=event.widget
@@ -2132,6 +2154,15 @@ class App:
 
     def hide_title_preview(self):
         self.title_preview_hide_after=None
+        self.title_preview_generation+=1
+        if self.title_preview_poll is not None:
+            try:self.root.after_cancel(self.title_preview_poll)
+            except tk.TclError:pass
+            self.title_preview_poll=None
+        future=self.title_preview_future
+        if future is not None and not future.done():
+            future.cancel()
+        self.title_preview_future=None
         if self.title_preview_after is not None:
             try:self.root.after_cancel(self.title_preview_after)
             except tk.TclError:pass
@@ -2249,6 +2280,7 @@ class App:
         popup.geometry(f'{width}x{height}+{x}+{y}')
 
     def _queue_title_preview_render(self,index,popup,delay=18):
+        if not getattr(self,'view_active',True) or getattr(self,'_stopped',False):return
         if self.title_preview_render_after is not None:
             try:self.root.after_cancel(self.title_preview_render_after)
             except tk.TclError:pass
@@ -2257,6 +2289,8 @@ class App:
 
     def _render_title_preview(self,index,popup):
         self.title_preview_render_after=None
+        if not getattr(self,'view_active',True) or getattr(self,'_stopped',False):return
+        if getattr(self,'_title_color_dialog_open',False):return
         if (popup is not self.title_preview_popup or index!=self.title_preview_index
                 or self.title_preview_image_label is None):return
         raw_title=self.rows[index][1].get()
@@ -2268,21 +2302,38 @@ class App:
             self.title_preview_photo=None
             return
         try:
-            from local_design import replace_title,render
-            from PIL import Image,ImageTk
-            design_for_font=self.title_preview_design(index,allow_title_only=True)
-            template=self._decorate_title_design(design_for_font,index,raw_title)
-            design=replace_title(template,title,self.selected_template_language_code(index))
-            lines=[''.join(run['text'] for run in line['runs']) for line in design['lines']]
+            template=self._title_preview_snapshot(index,raw_title)
+            self.title_preview_generation+=1
+            generation=self.title_preview_generation
+            previous=self.title_preview_future
+            if previous is not None and not previous.done():previous.cancel()
+            future=_title_preview_executor.submit(
+                _render_title_preview_image,template,title,self.selected_template_language_code(index),self.resolution.get())
+            self.title_preview_future=future
+            self.title_preview_heading.config(text=f'第 {index+1} 行 · 正在更新预览…')
+            self._poll_title_preview_render(generation,index,popup,future)
+        except Exception as exc:
+            self.title_preview_photo=None
+            self.title_preview_heading.config(text=f'第 {index+1} 行 · 标题预览')
+            self.title_preview_image_label.config(image='',text=f'预览暂不可用\n{exc}')
+
+    def _poll_title_preview_render(self,generation,index,popup,future):
+        if (generation!=self.title_preview_generation or popup is not self.title_preview_popup
+                or index!=self.title_preview_index):return
+        if not future.done():
+            try:self.title_preview_poll=self.root.after(20,lambda:self._poll_title_preview_render(generation,index,popup,future))
+            except tk.TclError:self.title_preview_poll=None
+            return
+        self.title_preview_poll=None;self.title_preview_future=None
+        try:
+            from PIL import ImageTk
+            lines,image,warning=future.result()
             self._sync_title_manual_editor(lines)
-            image=render(design,output_size=self.resolution.get())
-            self.title_preview_heading.config(text=f'第 {index+1} 行 · {len(design["lines"])} 行标题')
+            self.title_preview_heading.config(text=f'第 {index+1} 行 · {len(lines)} 行标题')
             if self.title_preview_hint is not None:
                 hint='每行一段；只调整换行，文字需与标题一致（最多 4 行）'
-                if design.get('_title_preview_warning'):
-                    hint+='\n当前仅预览标题；'+design['_title_preview_warning']
+                if warning:hint+='\n当前仅预览标题；'+warning
                 self.title_preview_hint.configure(text=hint,wraplength=400)
-            image.thumbnail((180,320),Image.Resampling.BOX if design.get('theme')=='黑天' else Image.Resampling.LANCZOS)
             self.title_preview_photo=ImageTk.PhotoImage(image,master=popup)
             self.title_preview_image_label.config(image=self.title_preview_photo,text='')
         except Exception as exc:
@@ -2320,6 +2371,8 @@ class App:
                     pass
 
     def show_title_preview(self,index,_anchor_retry=0):
+        if not getattr(self,'view_active',True) or getattr(self,'_stopped',False):return
+        if getattr(self,'_title_color_dialog_open',False):return
         if self.title_preview_after is not None:
             try:self.root.after_cancel(self.title_preview_after)
             except tk.TclError:pass
@@ -2352,7 +2405,7 @@ class App:
                            highlightthickness=1,highlightbackground='#7c848e')
             frame.pack()
             self.title_preview_heading=tk.Label(frame,text='',anchor='w',
-                background='#30343a',foreground='white',font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI',10,'bold'))
+                background='#30343a',foreground='white',font=(('Helvetica'),10,'bold'))
             self.title_preview_heading.pack(fill='x',pady=(0,5))
             self.title_preview_font_var=tk.StringVar(master=popup,value='模板默认')
             font_row=ttk.Frame(frame)
@@ -2369,7 +2422,7 @@ class App:
             manual_row=tk.Frame(frame,background='#30343a')
             manual_row.pack(fill='x',pady=(0,5))
             manual_label=tk.Label(manual_row,text='手动分行',anchor='w',
-                background='#30343a',foreground='#c2c7cf',font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI',9))
+                background='#30343a',foreground='#c2c7cf',font=(('Helvetica'),9))
             manual_label.pack(anchor='w')
             manual_controls=tk.Frame(manual_row,background='#30343a')
             manual_controls.pack(fill='x')
@@ -2377,17 +2430,23 @@ class App:
                 manual_controls,height=4,width=34,wrap='word',
                 background='#1c1f23',foreground='#f0f2f4',insertbackground='#f0f2f4',
                 selectbackground='#3d668f',selectforeground='#ffffff',
-                font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI',9),relief='flat',borderwidth=0,
+                font=(('Helvetica'),9),relief='flat',borderwidth=0,
                 highlightthickness=1,highlightbackground='#555b63',
                 padx=6,pady=4,undo=True)
             self.title_preview_manual_text.pack(side='left',fill='x',expand=True)
             self.title_preview_manual_text.bind('<<Modified>>',self._title_manual_text_modified,add='+')
             self.title_preview_manual_text.bind('<FocusIn>',lambda _:self.cancel_title_preview_close(),add='+')
             self.title_preview_manual_text.bind('<FocusOut>',lambda _:self.root.after_idle(self.schedule_title_preview_close),add='+')
+            self.title_preview_manual_text.bind('<ButtonRelease-1>',
+                lambda _e,i=index:self.root.after_idle(lambda:self._capture_manual_title_selection(i)),add='+')
+            self.title_preview_manual_text.bind('<KeyRelease>',
+                lambda _e,i=index:self.root.after_idle(lambda:self._capture_manual_title_selection(i)),add='+')
+            self.title_preview_manual_text.bind('<Command-a>', self.select_all, add='+')
+            self.title_preview_manual_text.bind('<Control-a>',self.select_all,add='+')
             reset_manual=ttk.Button(manual_controls,text='自动分行',command=self._reset_title_manual_lines)
             reset_manual.pack(side='left',padx=(5,0))
             style_hint=tk.Label(frame,text='选中标题文字后点色块改色 · 右键删除 · ＋添加预设',anchor='w',
-                background='#30343a',foreground='#c2c7cf',font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI',9))
+                background='#30343a',foreground='#c2c7cf',font=(('Helvetica'),9))
             style_hint.pack(fill='x',pady=(0,2))
             self.title_preview_palette=tk.Frame(frame,background='#30343a')
             self.title_preview_palette.pack(fill='x',pady=(0,5))
@@ -2396,10 +2455,10 @@ class App:
             preview_image_frame.pack()
             preview_image_frame.pack_propagate(False)
             self.title_preview_image_label=tk.Label(preview_image_frame,text='',background='#454a51',
-                foreground='#e5e7eb',font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI',10),justify='center',wraplength=170)
+                foreground='#e5e7eb',font=(('Helvetica'),10),justify='center',wraplength=170)
             self.title_preview_image_label.pack(fill='both',expand=True)
             self.title_preview_hint=tk.Label(frame,text='每行一段；只调整换行，文字需与标题一致（最多 4 行）',anchor='w',
-                background='#30343a',foreground='#c2c7cf',font=('Helvetica' if sys.platform == 'darwin' else 'Microsoft YaHei UI',9))
+                background='#30343a',foreground='#c2c7cf',font=(('Helvetica'),9))
             self.title_preview_hint.pack(fill='x',pady=(5,0))
             for widget in (popup,frame,self.title_preview_heading,preview_image_frame,self.title_preview_image_label,
                            self.title_preview_hint,font_row,self.title_preview_font_pick,
@@ -2631,8 +2690,13 @@ class App:
     def select_all(self, event):
         if isinstance(event.widget, tk.Text):
             event.widget.tag_add('sel', '1.0', 'end-1c')
+            if event.widget is self.title_preview_manual_text and self.title_preview_index is not None:
+                index=self.title_preview_index
+                self.root.after_idle(lambda i=index:self._capture_manual_title_selection(i))
         else:
             event.widget.selection_range(0, 'end')
+            index=next((i for i,entry in enumerate(self.title_entries) if entry is event.widget),None)
+            if index is not None:self.root.after_idle(lambda i=index:self._capture_title_selection(i))
         return 'break'
 
     def _clipboard_column_values(self, matrix, field):
@@ -2653,8 +2717,7 @@ class App:
     @staticmethod
     def bind_mac_paste(widget):
         """Route the physical Mac shortcut through the existing rich paste handler."""
-        if sys.platform != 'darwin':
-            return
+        pass
         def paste(event):
             event.widget.event_generate('<<Paste>>', when='now')
             # Stop the class binding: it would otherwise paste the same data twice.
@@ -3143,13 +3206,11 @@ class App:
             detail = str(exc).strip() or type(exc).__name__
             lowered = detail.casefold()
             if 'failed to decrypt with dpapi' in lowered or '10927' in lowered:
-                advice = ('Chrome 已启用 Windows/应用绑定的 Cookie 加密；yt-dlp 无法解密这类 Chrome Cookie，'
+                advice = ('当前 macOS 用户无法解密该浏览器的登录状态；请确认已在本机浏览器登录并允许访问钥匙串，'
                           '退出浏览器也不能解决。请改用 Firefox 登录同一个 Google 账号，再选择“更多设置 → 使用浏览器登录状态 → Firefox”；'
                           '或者导入该账号的 Netscape 格式 Cookie 文件。')
             elif 'could not copy chrome cookie database' in lowered:
-                advice = ('请在 Chrome 菜单中选择“退出 Google Chrome”（⌘Q），然后重试。若仍失败，可改用 Firefox，或导入你自己的 Netscape Cookie 文件。') if sys.platform == 'darwin' else ('Chrome 正在锁定 Cookie 数据库。请退出所有 Chrome 窗口，并在任务管理器结束残留的 chrome.exe（'
-                          '也可在 Chrome 设置中关闭“关闭 Google Chrome 后继续运行后台应用”），再重新选择 Chrome。'
-                          '若不想关闭 Chrome，请用 Firefox/Edge 登录目标 Google 账号后选择对应浏览器，或导入该账号的 Netscape Cookie 文件。')
+                advice = ('请在 Chrome 菜单中选择“退出 Google Chrome”（⌘Q），然后重试。若仍失败，可改用 Firefox，或导入你自己的 Netscape Cookie 文件。')
             else:
                 advice = '请先完全退出该浏览器（包括后台进程）后重试。若仍失败，可选择其他已登录浏览器或导入你自己的 Netscape Cookie 文件。'
             messagebox.showerror(
@@ -3161,12 +3222,7 @@ class App:
         try:
             path = Path(self.base.get()).expanduser().resolve()
             path.mkdir(parents=True, exist_ok=True)
-            if sys.platform == 'darwin':
-                subprocess.Popen(['/usr/bin/open', str(path)])
-            elif os.name == 'nt':
-                os.startfile(path)
-            else:
-                subprocess.Popen(['xdg-open', str(path)])
+            subprocess.Popen(['/usr/bin/open', str(path)])
         except Exception as exc:
             messagebox.showerror('无法打开目录', str(exc))
 
@@ -3508,7 +3564,7 @@ class App:
         quality, cookie = self.quality.get(), self.cookies.get()
         global_denoise = int(self.global_denoise.get())
         try:
-            update_settings(self.settings_path, denoise_strength=global_denoise)
+            update_settings(self.settings_path, denoise_strength=global_denoise,download_denoise_default_policy=1)
         except OSError:
             pass
         browser_auth = getattr(self, 'use_browser_login_on_download', True)
@@ -4012,12 +4068,13 @@ class App:
                 update('下载完成', detail)
             else:
                 import yt_dlp
+                max_bytes = 2 * 1024 * 1024 * 1024
                 def hook(data):
                     check()
                     if data['status'] == 'downloading':
                         total = data.get('total_bytes') or data.get('total_bytes_estimate')
                         done = data.get('downloaded_bytes', 0)
-                        if done > 2 * 1024 * 1024 * 1024:
+                        if done > max_bytes:
                             raise RuntimeError('视频超过单文件 2 GiB 下载上限')
                         detail = f'{min(99, int(done * 100 / total))}%' if total else '—%（总大小未知）'
                         update('下载中', detail)
@@ -4026,7 +4083,21 @@ class App:
                 # Download one ready-to-play source stream. Do not download
                 # separate audio/video streams that require an FFmpeg merge;
                 # optional audio denoising happens after the download returns.
-                opts = {'outtmpl': str(path / '%(title).150B [%(id)s].%(ext)s'), 'format': 'best', 'noplaylist': True, 'windowsfilenames': sys.platform != 'darwin', 'overwrites': False, 'continuedl': True, 'retries': 3, 'socket_timeout': 30, 'max_filesize': 2 * 1024 * 1024 * 1024, 'progress_hooks': [hook], 'quiet': True, 'no_warnings': True}
+                opts = {
+                    'outtmpl': str(path / '%(title).150B [%(id)s].%(ext)s'),
+                    'format': 'best',
+                    'noplaylist': True,
+                    'windowsfilenames': sys.platform != 'darwin',
+                    'overwrites': False,
+                    'continuedl': True,
+                    'concurrent_fragment_downloads': 4,
+                    'retries': 3,
+                    'socket_timeout': 30,
+                    'max_filesize': max_bytes,
+                    'progress_hooks': [hook],
+                    'quiet': True,
+                    'no_warnings': True,
+                }
                 if cookie:
                     opts['cookiefile'] = cookie
                 with yt_dlp.YoutubeDL(opts) as downloader:
@@ -4037,9 +4108,10 @@ class App:
                 files = local_video_files(path)
                 if not files:
                     raise RuntimeError('未获得视频文件')
-                saved = [publish_file(file, folder,
-                                      video_output_filename(file.name))
-                         for index, file in enumerate(files)]
+                if any(file.stat().st_size > max_bytes for file in files):
+                    raise RuntimeError('视频超过单文件 2 GiB 下载上限')
+                saved = [publish_file(file, folder, video_output_filename(file.name))
+                         for file in files]
                 update('下载完成', '100%' if any(saved) else '100% · 同名已跳过')
         except Exception as exc:
             raise RuntimeError(str(exc)) from exc
@@ -4202,10 +4274,7 @@ class App:
 
 
 if __name__ == '__main__':
-    if os.name == 'nt':
-        import ctypes
-        # Give Windows a stable application identity so the taskbar uses this app's icon.
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('剪辑助手.Desktop.1')
+    pass
     root = tk.Tk()
     # Keep the startup window hidden until its fixed 12-row table is ready.
     root.withdraw()
@@ -4317,28 +4386,8 @@ if __name__ == '__main__':
     root.update_idletasks()
     root.deiconify()
     root.update_idletasks()
-    if os.name == 'nt':
-        try:
-            set_windows_window_app_id(root.winfo_id(), '剪辑助手.Desktop.1')
-            set_windows_window_icon(root.winfo_id(), Path(__file__).resolve().parent / 'assets' / 'download.ico')
-            app.minimize_guard = ManualMinimizeOnly(root)
-        except Exception as exc:
-            print(f'Could not finish native window setup: {exc}', file=sys.stderr)
+    pass
     # The native launcher owns the startup mutex before loading Python.
-    if os.name == 'nt':
-        import ctypes
-        from ctypes import wintypes
-        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-        kernel.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
-        kernel.OpenEventW.restype = wintypes.HANDLE
-        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-        handle = kernel.OpenEventW(0x100000, False, 'Local\\VideoDownloadAssistant.ShowWindow.v2')
-        def check_show_request():
-            if handle and kernel.WaitForSingleObject(handle, 0) == 0:
-                root.deiconify()
-                root.lift()
-                root.focus_force()
-            root.after(150, check_show_request)
-        root.after(150, check_show_request)
+    pass
     root.mainloop()
 

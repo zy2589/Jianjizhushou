@@ -7,7 +7,7 @@ export function prepareExportDestination(outputPath, inputPath) {
   const source = path.resolve(String(inputPath));
   const canonical = file => {try{return fs.realpathSync(file);}catch{return file;}};
   const actualOutput=canonical(output), actualSource=canonical(source);
-  let same = process.platform === 'win32' ? actualOutput.toLowerCase() === actualSource.toLowerCase() : actualOutput === actualSource;
+  let same = actualOutput === actualSource;
   // Existing hard links and macOS case aliases may share the same file even
   // when their path strings differ. Check identity before creating any output.
   try {const a=fs.statSync(output),b=fs.statSync(source);same ||= a.dev===b.dev&&a.ino===b.ino;}catch{}

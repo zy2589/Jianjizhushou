@@ -316,9 +316,9 @@
         captionLines: 1,
         naturalCaptionPunctuation: true,
         captionStyle: {
-          fontFamily: "Helvetica",
-          fontSize: 65,
-          fontWeight: 900,
+          fontFamily: "Arial Black",
+          fontSize: 75,
+          fontWeight: 800,
           fontItalic: false,
           fontUnderline: false,
           textCase: "none",
@@ -906,29 +906,29 @@
         renderAll();
       }
       const presets = [
-        { name: "Kapwing · 逐词黄标", category: "Kapwing 动态", style: { fontFamily: "Arial Black", fontSize: 65, fontWeight: 900, color: "#ffffff", highlight: "#ffe34d", highlightEnabled: true, stroke: 5, strokeColor: "#111111", shadow: 3, shadowColor: "#000000", shadowOpacity: .82, shadowBlur: 3, shadowDistance: 3, backgroundEnabled: false, animation: "word-pop", animationDuration: .28 } },
-        { name: "Kapwing · 弹跳白字", category: "Kapwing 动态", style: { fontFamily: "Arial Black", fontSize: 65, fontWeight: 900, color: "#ffffff", highlight: "#7de7ff", highlightEnabled: true, stroke: 6, strokeColor: "#151515", shadow: 3, shadowColor: "#000000", shadowOpacity: .85, shadowBlur: 3, shadowDistance: 4, backgroundEnabled: false, animation: "word-bounce", animationDuration: .32 } },
-        { name: "Kapwing · 蓝色词卡", category: "Kapwing 动态", style: { fontFamily: "Segoe UI", fontSize: 65, fontWeight: 800, color: "#ffffff", highlight: "#5264f5", activeTextColor: "#ffffff", highlightEnabled: true, stroke: 0, shadow: 2, shadowColor: "#000000", shadowOpacity: .65, shadowBlur: 4, shadowDistance: 2, backgroundEnabled: false, animation: "word-pill", animationDuration: .25 } },
-        { name: "Kapwing · 逐词显现", category: "Kapwing 动态", style: { fontFamily: "Microsoft YaHei", fontSize: 65, fontWeight: 800, color: "#ffffff", highlightEnabled: false, stroke: 4, strokeColor: "#111111", shadow: 2, shadowColor: "#000000", shadowOpacity: .75, shadowBlur: 4, shadowDistance: 3, backgroundEnabled: false, animation: "typewriter", animationDuration: .24 } },
-        { name: "Kapwing · 紫粉聚焦", category: "Kapwing 动态", style: { fontFamily: "Impact", fontSize: 65, fontWeight: 900, color: "#ee7ddb", highlight: "#ff8de6", highlightEnabled: true, stroke: 3, strokeColor: "#241127", shadow: 4, shadowColor: "#6e2867", shadowOpacity: .72, shadowBlur: 7, shadowDistance: 2, backgroundEnabled: false, animation: "word-focus", animationDuration: .3 } },
-        { name: "Kapwing · 极简淡入", category: "Kapwing 动态", style: { fontFamily: "Helvetica", fontSize: 65, fontWeight: 700, color: "#ffffff", highlightEnabled: false, stroke: 0, shadow: 4, shadowColor: "#000000", shadowOpacity: .78, shadowBlur: 7, shadowDistance: 3, backgroundEnabled: true, background: "#101318", backgroundOpacity: .62, backgroundMode: "line", backgroundWidth: 18, backgroundHeight: 8, radius: 7, animation: "fade", animationDuration: .32 } },
-        { name: "Opus 灵感 · 粉彩泡泡", category: "Opus 灵感", style: { fontFamily: "Comic Sans MS", fontSize: 65, fontWeight: 900, color: "#fff1fb", highlight: "#ff79c8", highlightEnabled: true, stroke: 5, strokeColor: "#713c6c", shadow: 4, shadowColor: "#f05cad", shadowOpacity: .78, shadowBlur: 8, shadowDistance: 2, glow: 3, glowColor: "#ff83d2", backgroundEnabled: true, background: "#4b2947", backgroundOpacity: .72, backgroundMode: "block", backgroundWidth: 24, backgroundHeight: 13, radius: 22, animation: "word-pop", animationDuration: .28 } },
-        { name: "Opus 灵感 · 玫粉斜体", category: "Opus 灵感", style: { fontFamily: "Trebuchet MS", fontSize: 65, fontWeight: 900, fontItalic: true, color: "#fff7fc", highlight: "#ff58ab", highlightEnabled: true, stroke: 3, strokeColor: "#34152c", shadow: 4, shadowColor: "#fb4ba6", shadowOpacity: .8, shadowBlur: 9, shadowDistance: 2, glow: 4, glowColor: "#ff69b7", backgroundEnabled: false, animation: "word-focus", animationDuration: .3 } },
-        { name: "Opus 灵感 · 青色打字机", category: "Opus 灵感", style: { fontFamily: "Courier New", fontSize: 65, fontWeight: 700, color: "#ecfbff", highlight: "#2edcf2", highlightEnabled: true, stroke: 1, strokeColor: "#0b242c", shadow: 3, shadowColor: "#001116", shadowOpacity: .78, shadowBlur: 5, shadowDistance: 2, letterSpacing: 1.2, backgroundEnabled: true, background: "#0c2831", backgroundOpacity: .84, backgroundMode: "line", backgroundWidth: 20, backgroundHeight: 9, radius: 6, animation: "typewriter", animationDuration: .24 } },
-        { name: "Opus 灵感 · 荧光描边", category: "Opus 灵感", style: { fontFamily: "Arial Black", fontSize: 65, fontWeight: 900, color: "#f4fff8", highlight: "#66ff8b", highlightEnabled: true, stroke: 3, strokeColor: "#0a2112", shadow: 6, shadowColor: "#4dff82", shadowOpacity: .92, shadowBlur: 12, shadowDistance: 1, glow: 9, glowColor: "#48ff7b", backgroundEnabled: false, animation: "word-focus", animationDuration: .28 } },
-        { name: "Opus · Auto Caption", category: "Opus 灵感", style: { fontFamily: "Helvetica", fontSize: 65, fontWeight: 800, captionLines: 1, color: "#ffffff", highlight: "#ffd73c", highlightEnabled: true, stroke: 4, strokeColor: "#111318", shadow: 2, shadowColor: "#000000", shadowOpacity: .78, shadowBlur: 4, shadowDistance: 3, backgroundEnabled: false, animation: "karaoke" } },
-        { name: "Opus · Pod P", category: "Opus 灵感", style: { fontFamily: "Arial", fontSize: 65, fontWeight: 700, captionLines: 2, color: "#ffffff", highlight: "#ff42d7", highlightStyle: "text", highlightEnabled: true, activeTextColor: "#ffffff", stroke: 0, shadow: 2, shadowColor: "#000000", shadowOpacity: .72, shadowBlur: 5, shadowDistance: 2, backgroundEnabled: false, wordBox: false, animation: "karaoke" } },
-        { name: "Opus · Multi-line White", category: "Opus 灵感", style: { fontFamily: "Arial", fontSize: 65, fontWeight: 700, captionLines: 2, color: "#ffffff", highlight: "#ffffff", highlightEnabled: false, stroke: 1, strokeColor: "#111111", shadow: 3, shadowColor: "#000000", shadowOpacity: .78, shadowBlur: 5, shadowDistance: 3, backgroundEnabled: false, animation: "fade" } },
-        { name: "Opus · Multi-line Pink", category: "Opus 灵感", style: { fontFamily: "Trebuchet MS", fontSize: 65, fontWeight: 800, captionLines: 2, color: "#ff8bc8", highlight: "#ffd4e9", highlightEnabled: true, stroke: 2, strokeColor: "#35142a", shadow: 3, shadowColor: "#220b1a", shadowOpacity: .82, shadowBlur: 5, shadowDistance: 2, backgroundEnabled: false, animation: "fade" } },
-        { name: "Opus · Yellow Hook", category: "Opus 灵感", style: { fontFamily: "Impact", fontSize: 65, fontWeight: 900, captionLines: 1, textCase: "upper", color: "#ffdc37", highlight: "#ffffff", highlightEnabled: true, stroke: 6, strokeColor: "#101010", shadow: 4, shadowColor: "#000000", shadowOpacity: .9, shadowBlur: 3, shadowDistance: 4, backgroundEnabled: false, animation: "word-pop", animationDuration: .28 } },
-        { name: "Opus · White Outline", category: "Opus 灵感", style: { fontFamily: "Arial Black", fontSize: 65, fontWeight: 900, captionLines: 1, color: "#ffffff", highlight: "#ffc653", highlightEnabled: true, stroke: 6, strokeColor: "#111111", shadow: 4, shadowColor: "#000000", shadowOpacity: .88, shadowBlur: 5, shadowDistance: 3, backgroundEnabled: false, animation: "word-focus", animationDuration: .28 } },
+        { name: "Kapwing · 逐词黄标", category: "Kapwing 动态", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#ffe34d", highlightEnabled: true, stroke: 5, strokeColor: "#111111", shadow: 3, shadowColor: "#000000", shadowOpacity: .82, shadowBlur: 3, shadowDistance: 3, backgroundEnabled: false, animation: "word-pop", animationDuration: .28 } },
+        { name: "Kapwing · 弹跳白字", category: "Kapwing 动态", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#7de7ff", highlightEnabled: true, stroke: 6, strokeColor: "#151515", shadow: 3, shadowColor: "#000000", shadowOpacity: .85, shadowBlur: 3, shadowDistance: 4, backgroundEnabled: false, animation: "word-bounce", animationDuration: .32 } },
+        { name: "Kapwing · 蓝色词卡", category: "Kapwing 动态", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#5264f5", activeTextColor: "#ffffff", highlightEnabled: true, stroke: 0, shadow: 2, shadowColor: "#000000", shadowOpacity: .65, shadowBlur: 4, shadowDistance: 2, backgroundEnabled: true, background: "#5264f5", backgroundOpacity: 1, animation: "word-pill", animationDuration: .25 } },
+        { name: "Kapwing · 逐词显现", category: "Kapwing 动态", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlightEnabled: false, stroke: 4, strokeColor: "#111111", shadow: 2, shadowColor: "#000000", shadowOpacity: .75, shadowBlur: 4, shadowDistance: 3, backgroundEnabled: false, animation: "typewriter", animationDuration: .24 } },
+        { name: "Kapwing · 紫粉聚焦", category: "Kapwing 动态", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ee7ddb", highlight: "#ff8de6", highlightEnabled: true, stroke: 3, strokeColor: "#241127", shadow: 4, shadowColor: "#6e2867", shadowOpacity: .72, shadowBlur: 7, shadowDistance: 2, backgroundEnabled: false, animation: "word-focus", animationDuration: .3 } },
+        { name: "Kapwing · 极简淡入", category: "Kapwing 动态", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlightEnabled: false, stroke: 0, shadow: 4, shadowColor: "#000000", shadowOpacity: .78, shadowBlur: 7, shadowDistance: 3, backgroundEnabled: true, background: "#101318", backgroundOpacity: .62, backgroundMode: "line", backgroundWidth: 18, backgroundHeight: 8, radius: 7, animation: "fade", animationDuration: .32 } },
+        { name: "Opus 灵感 · 粉彩泡泡", category: "Opus 灵感", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#fff1fb", highlight: "#ff79c8", highlightEnabled: true, stroke: 5, strokeColor: "#713c6c", shadow: 4, shadowColor: "#f05cad", shadowOpacity: .78, shadowBlur: 8, shadowDistance: 2, glow: 3, glowColor: "#ff83d2", backgroundEnabled: true, background: "#4b2947", backgroundOpacity: .72, backgroundMode: "block", backgroundWidth: 24, backgroundHeight: 13, radius: 22, animation: "word-pop", animationDuration: .28 } },
+        { name: "Opus 灵感 · 玫粉斜体", category: "Opus 灵感", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, fontItalic: true, color: "#fff7fc", highlight: "#ff58ab", highlightEnabled: true, stroke: 3, strokeColor: "#34152c", shadow: 4, shadowColor: "#fb4ba6", shadowOpacity: .8, shadowBlur: 9, shadowDistance: 2, glow: 4, glowColor: "#ff69b7", backgroundEnabled: false, animation: "word-focus", animationDuration: .3 } },
+        { name: "Opus 灵感 · 青色打字机", category: "Opus 灵感", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ecfbff", highlight: "#2edcf2", highlightEnabled: true, stroke: 1, strokeColor: "#0b242c", shadow: 3, shadowColor: "#001116", shadowOpacity: .78, shadowBlur: 5, shadowDistance: 2, letterSpacing: 1.2, backgroundEnabled: true, background: "#0c2831", backgroundOpacity: .84, backgroundMode: "line", backgroundWidth: 20, backgroundHeight: 9, radius: 6, animation: "typewriter", animationDuration: .24 } },
+        { name: "Opus 灵感 · 荧光描边", category: "Opus 灵感", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#f4fff8", highlight: "#66ff8b", highlightEnabled: true, stroke: 3, strokeColor: "#0a2112", shadow: 6, shadowColor: "#4dff82", shadowOpacity: .92, shadowBlur: 12, shadowDistance: 1, glow: 9, glowColor: "#48ff7b", backgroundEnabled: false, animation: "word-focus", animationDuration: .28 } },
+        { name: "Opus · Auto Caption", category: "Opus 灵感", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, captionLines: 1, color: "#ffffff", highlight: "#ffd73c", highlightEnabled: true, stroke: 4, strokeColor: "#111318", shadow: 2, shadowColor: "#000000", shadowOpacity: .78, shadowBlur: 4, shadowDistance: 3, backgroundEnabled: false, animation: "karaoke" } },
+        { name: "Opus · Pod P", category: "Opus 灵感", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, captionLines: 2, color: "#ffffff", highlight: "#ff42d7", highlightStyle: "text", highlightEnabled: true, activeTextColor: "#ffffff", stroke: 0, shadow: 2, shadowColor: "#000000", shadowOpacity: .72, shadowBlur: 5, shadowDistance: 2, backgroundEnabled: false, wordBox: false, animation: "karaoke" } },
+        { name: "Opus · Multi-line White", category: "Opus 灵感", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, captionLines: 2, color: "#ffffff", highlight: "#ffffff", highlightEnabled: false, stroke: 1, strokeColor: "#111111", shadow: 3, shadowColor: "#000000", shadowOpacity: .78, shadowBlur: 5, shadowDistance: 3, backgroundEnabled: false, animation: "fade" } },
+        { name: "Opus · Multi-line Pink", category: "Opus 灵感", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, captionLines: 2, color: "#ff8bc8", highlight: "#ffd4e9", highlightEnabled: true, stroke: 2, strokeColor: "#35142a", shadow: 3, shadowColor: "#220b1a", shadowOpacity: .82, shadowBlur: 5, shadowDistance: 2, backgroundEnabled: false, animation: "fade" } },
+        { name: "Opus · Yellow Hook", category: "Opus 灵感", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, captionLines: 1, textCase: "upper", color: "#ffdc37", highlight: "#ffffff", highlightEnabled: true, stroke: 6, strokeColor: "#101010", shadow: 4, shadowColor: "#000000", shadowOpacity: .9, shadowBlur: 3, shadowDistance: 4, backgroundEnabled: false, animation: "word-pop", animationDuration: .28 } },
+        { name: "Opus · White Outline", category: "Opus 灵感", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, captionLines: 1, color: "#ffffff", highlight: "#ffc653", highlightEnabled: true, stroke: 6, strokeColor: "#111111", shadow: 4, shadowColor: "#000000", shadowOpacity: .88, shadowBlur: 5, shadowDistance: 3, backgroundEnabled: false, animation: "word-focus", animationDuration: .28 } },
         {
           name: "粗体黑边高亮",
           category: "主流爆款",
           style: {
-            fontFamily: "Helvetica",
-            fontSize: 65,
-            fontWeight: 900,
+            fontFamily: "Arial Black",
+            fontSize: 75,
+            fontWeight: 800,
             color: "#ffffff",
             highlight: "#fff275",
             highlightEnabled: true,
@@ -943,8 +943,8 @@
           name: "圆角黑底胶囊",
           category: "主流爆款",
           style: {
-            fontFamily: "Helvetica",
-            fontSize: 65,
+            fontFamily: "Arial Black",
+            fontSize: 75,
             fontWeight: 800,
             color: "#ffffff",
             highlight: "#ffba19",
@@ -967,9 +967,9 @@
           name: "综艺双层撞色",
           category: "主流爆款",
           style: {
-            fontFamily: "Helvetica",
-            fontSize: 65,
-            fontWeight: 900,
+            fontFamily: "Arial Black",
+            fontSize: 75,
+            fontWeight: 800,
             color: "#ffe600",
             highlight: "#35f1ff",
             highlightEnabled: true,
@@ -989,8 +989,8 @@
           name: "极简白字投影",
           category: "主流爆款",
           style: {
-            fontFamily: "Helvetica",
-            fontSize: 65,
+            fontFamily: "Arial Black",
+            fontSize: 75,
             fontWeight: 800,
             color: "#ffffff",
             highlight: "#7eeaff",
@@ -1011,8 +1011,8 @@
           name: "小红书黑金质感",
           category: "主流爆款",
           style: {
-            fontFamily: "Helvetica",
-            fontSize: 65,
+            fontFamily: "Arial Black",
+            fontSize: 75,
             fontWeight: 800,
             color: "#1c1c1e",
             highlight: "#ffffff",
@@ -1035,9 +1035,9 @@
           name: "荧光赛博霓虹",
           category: "主流爆款",
           style: {
-            fontFamily: "Helvetica",
-            fontSize: 65,
-            fontWeight: 900,
+            fontFamily: "Arial Black",
+            fontSize: 75,
+            fontWeight: 800,
             color: "#4df0ff",
             highlight: "#39ff88",
             highlightEnabled: true,
@@ -1062,75 +1062,76 @@
         {
           name: "爆款黄黑冲击",
           category: "爆款字体",
-          style: { fontFamily: "Impact", fontSize: 65, fontWeight: 900, color: "#ffd83d", highlight: "#ffffff", highlightEnabled: true, stroke: 6, strokeColor: "#111318", shadow: 3, shadowColor: "#000000", shadowOpacity: 0.82, shadowBlur: 2, shadowDistance: 4, backgroundEnabled: false, animation: "karaoke" },
+          style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffd83d", highlight: "#ffffff", highlightEnabled: true, stroke: 6, strokeColor: "#111318", shadow: 3, shadowColor: "#000000", shadowOpacity: 0.82, shadowBlur: 2, shadowDistance: 4, backgroundEnabled: false, animation: "karaoke" },
         },
         {
           name: "知识口播蓝白",
           category: "爆款字体",
-          style: { fontFamily: "Microsoft YaHei", fontSize: 65, fontWeight: 800, color: "#ffffff", highlight: "#5de2dc", highlightEnabled: true, stroke: 4, strokeColor: "#10242b", shadow: 2, shadowColor: "#000000", shadowOpacity: 0.7, shadowBlur: 4, shadowDistance: 3, backgroundEnabled: true, background: "#123743", backgroundOpacity: 0.86, backgroundMode: "line", backgroundWidth: 20, backgroundHeight: 10, radius: 12, animation: "karaoke" },
+          style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#5de2dc", highlightEnabled: true, stroke: 4, strokeColor: "#10242b", shadow: 2, shadowColor: "#000000", shadowOpacity: 0.7, shadowBlur: 4, shadowDistance: 3, backgroundEnabled: true, background: "#123743", backgroundOpacity: 0.86, backgroundMode: "line", backgroundWidth: 20, backgroundHeight: 10, radius: 12, animation: "karaoke" },
         },
         {
           name: "情绪重点红白",
           category: "爆款字体",
-          style: { fontFamily: "Arial Black", fontSize: 65, fontWeight: 900, color: "#ffffff", highlight: "#ff756b", highlightEnabled: true, stroke: 5, strokeColor: "#251012", shadow: 3, shadowColor: "#000000", shadowOpacity: 0.82, shadowBlur: 3, shadowDistance: 4, backgroundEnabled: false, animation: "line-pulse" },
+          style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#ff756b", highlightEnabled: true, stroke: 5, strokeColor: "#251012", shadow: 3, shadowColor: "#000000", shadowOpacity: 0.82, shadowBlur: 3, shadowDistance: 4, backgroundEnabled: false, animation: "line-pulse" },
         },
         {
           name: "奶油卡片标题",
           category: "爆款字体",
-          style: { fontFamily: "Microsoft YaHei", fontSize: 65, fontWeight: 800, color: "#3b2d28", highlight: "#d9514e", highlightEnabled: true, stroke: 0, strokeColor: "#000000", shadow: 1, shadowColor: "#8a5b4b", shadowOpacity: 0.32, shadowBlur: 4, shadowDistance: 2, backgroundEnabled: true, background: "#fff0d6", backgroundOpacity: 0.96, backgroundMode: "block", backgroundWidth: 24, backgroundHeight: 14, radius: 18, animation: "fade" },
+          style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#3b2d28", highlight: "#d9514e", highlightEnabled: true, stroke: 0, strokeColor: "#000000", shadow: 1, shadowColor: "#8a5b4b", shadowOpacity: 0.32, shadowBlur: 4, shadowDistance: 2, backgroundEnabled: true, background: "#fff0d6", backgroundOpacity: 0.96, backgroundMode: "block", backgroundWidth: 24, backgroundHeight: 14, radius: 18, animation: "fade" },
         },
         {
           name: "科技青光标题",
           category: "爆款字体",
-          style: { fontFamily: "Segoe UI", fontSize: 65, fontWeight: 800, color: "#dffefa", highlight: "#48d8cf", highlightEnabled: true, stroke: 2, strokeColor: "#061f26", shadow: 5, shadowColor: "#1ac7c0", shadowOpacity: 0.7, shadowBlur: 10, shadowDistance: 1, glow: 8, glowColor: "#25c9c2", backgroundEnabled: true, background: "#071a20", backgroundOpacity: 0.88, backgroundMode: "block", backgroundWidth: 22, backgroundHeight: 12, radius: 8, animation: "karaoke" },
+          style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#dffefa", highlight: "#48d8cf", highlightEnabled: true, stroke: 2, strokeColor: "#061f26", shadow: 5, shadowColor: "#1ac7c0", shadowOpacity: 0.7, shadowBlur: 10, shadowDistance: 1, glow: 8, glowColor: "#25c9c2", backgroundEnabled: true, background: "#071a20", backgroundOpacity: 0.88, backgroundMode: "block", backgroundWidth: 22, backgroundHeight: 12, radius: 8, animation: "karaoke" },
         },
         {
           name: "访谈极简白字",
           category: "爆款字体",
-          style: { fontFamily: "Helvetica", fontSize: 65, fontWeight: 700, color: "#ffffff", highlight: "#ffffff", highlightEnabled: false, stroke: 2, strokeColor: "#111111", shadow: 3, shadowColor: "#000000", shadowOpacity: 0.78, shadowBlur: 5, shadowDistance: 3, backgroundEnabled: false, animation: "fade" },
+          style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#ffffff", highlightEnabled: false, stroke: 2, strokeColor: "#111111", shadow: 3, shadowColor: "#000000", shadowOpacity: 0.78, shadowBlur: 5, shadowDistance: 3, backgroundEnabled: false, animation: "fade" },
         },
         {
           name: "国风楷体金边",
           category: "爆款字体",
-          style: { fontFamily: "KaiTi", fontSize: 65, fontWeight: 700, color: "#fff4d2", highlight: "#f2bf63", highlightEnabled: true, stroke: 3, strokeColor: "#421f18", shadow: 4, shadowColor: "#120705", shadowOpacity: 0.86, shadowBlur: 5, shadowDistance: 4, backgroundEnabled: false, animation: "fade" },
+          style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#fff4d2", highlight: "#f2bf63", highlightEnabled: true, stroke: 3, strokeColor: "#421f18", shadow: 4, shadowColor: "#120705", shadowOpacity: 0.86, shadowBlur: 5, shadowDistance: 4, backgroundEnabled: false, animation: "fade" },
         },
         {
           name: "电影感衬线字幕",
           category: "爆款字体",
-          style: { fontFamily: "Times New Roman", fontSize: 65, fontWeight: 700, color: "#f7f1e7", highlight: "#e3c78d", highlightEnabled: false, stroke: 2, strokeColor: "#17191c", shadow: 4, shadowColor: "#000000", shadowOpacity: 0.84, shadowBlur: 6, shadowDistance: 4, backgroundEnabled: true, background: "#101215", backgroundOpacity: 0.56, backgroundMode: "line", backgroundWidth: 18, backgroundHeight: 8, radius: 4, animation: "fade" },
+          style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#f7f1e7", highlight: "#e3c78d", highlightEnabled: false, stroke: 2, strokeColor: "#17191c", shadow: 4, shadowColor: "#000000", shadowOpacity: 0.84, shadowBlur: 6, shadowDistance: 4, backgroundEnabled: true, background: "#101215", backgroundOpacity: 0.56, backgroundMode: "line", backgroundWidth: 18, backgroundHeight: 8, radius: 4, animation: "fade" },
         },
-        { name: "巨兽漫画粗描边", category: "热门创作者", style: { fontFamily: "Impact", fontSize: 65, fontWeight: 900, color: "#ffffff", highlight: "#ffe339", highlightEnabled: true, stroke: 7, strokeColor: "#080808", shadow: 3, shadowColor: "#000000", shadowOpacity: .9, shadowBlur: 2, shadowDistance: 4, backgroundEnabled: false, animation: "line-pulse" } },
-        { name: "逐字卡拉OK", category: "热门创作者", style: { fontFamily: "Arial Black", fontSize: 65, fontWeight: 900, color: "#ffffff", highlight: "#37ef75", highlightEnabled: true, stroke: 5, strokeColor: "#111111", shadow: 2, shadowColor: "#000000", shadowOpacity: .8, shadowBlur: 3, shadowDistance: 3, backgroundEnabled: false, animation: "karaoke" } },
-        { name: "深潜蓝绿", category: "热门创作者", style: { fontFamily: "Montserrat", fontSize: 65, fontWeight: 800, color: "#e9ffff", highlight: "#41e6cf", highlightEnabled: true, stroke: 4, strokeColor: "#072a35", shadow: 4, shadowColor: "#001319", shadowOpacity: .85, shadowBlur: 7, shadowDistance: 3, backgroundEnabled: true, background: "#073745", backgroundOpacity: .78, backgroundMode: "line", backgroundWidth: 18, backgroundHeight: 9, radius: 10, animation: "karaoke" } },
-        { name: "创作者黄标", category: "热门创作者", style: { fontFamily: "Arial Black", fontSize: 65, fontWeight: 900, color: "#ffffff", highlight: "#ffd528", highlightEnabled: true, stroke: 5, strokeColor: "#161616", shadow: 3, shadowColor: "#000000", shadowOpacity: .8, shadowBlur: 4, shadowDistance: 4, backgroundEnabled: false, animation: "line-pulse" } },
-        { name: "播客白黑块", category: "播客访谈", style: { fontFamily: "Helvetica", fontSize: 65, fontWeight: 800, color: "#111111", highlight: "#ffffff", highlightEnabled: true, stroke: 0, strokeColor: "#000000", shadow: 0, backgroundEnabled: true, background: "#ffffff", backgroundOpacity: .94, backgroundMode: "line", backgroundWidth: 20, backgroundHeight: 10, radius: 6, animation: "fade" } },
-        { name: "播客暖橙重点", category: "播客访谈", style: { fontFamily: "Microsoft YaHei", fontSize: 65, fontWeight: 800, color: "#ffffff", highlight: "#ff8a3d", highlightEnabled: true, stroke: 4, strokeColor: "#24160d", shadow: 3, shadowColor: "#000000", shadowOpacity: .8, shadowBlur: 4, shadowDistance: 3, backgroundEnabled: false, animation: "karaoke" } },
-        { name: "绿色关键词", category: "热门创作者", style: { fontFamily: "Montserrat", fontSize: 65, fontWeight: 900, color: "#ffffff", highlight: "#53ed83", highlightEnabled: true, stroke: 5, strokeColor: "#101814", shadow: 2, shadowColor: "#000000", shadowOpacity: .75, shadowBlur: 4, shadowDistance: 3, backgroundEnabled: false, animation: "karaoke" } },
-        { name: "弹跳粉紫重点", category: "娱乐综艺", style: { fontFamily: "Arial Black", fontSize: 65, fontWeight: 900, color: "#ffffff", highlight: "#ff72d0", highlightEnabled: true, stroke: 5, strokeColor: "#24132b", shadow: 4, shadowColor: "#7a2e86", shadowOpacity: .7, shadowBlur: 8, shadowDistance: 2, backgroundEnabled: false, animation: "line-pulse" } },
-        { name: "综艺蓝黄撞色", category: "娱乐综艺", style: { fontFamily: "Microsoft YaHei", fontSize: 65, fontWeight: 900, color: "#48c8ff", highlight: "#ffe45a", highlightEnabled: true, stroke: 6, strokeColor: "#101a29", shadow: 3, shadowColor: "#000000", shadowOpacity: .85, shadowBlur: 3, shadowDistance: 4, backgroundEnabled: false, animation: "line-pulse" } },
-        { name: "极简无描边", category: "简洁专业", style: { fontFamily: "Segoe UI", fontSize: 65, fontWeight: 600, color: "#ffffff", highlight: "#ffffff", highlightEnabled: false, stroke: 0, strokeColor: "#000000", shadow: 4, shadowColor: "#000000", shadowOpacity: .72, shadowBlur: 7, shadowDistance: 3, backgroundEnabled: false, animation: "fade" } },
-        { name: "极简半透明底", category: "简洁专业", style: { fontFamily: "Helvetica", fontSize: 65, fontWeight: 700, color: "#ffffff", highlight: "#ffffff", highlightEnabled: false, stroke: 0, strokeColor: "#000000", shadow: 0, backgroundEnabled: true, background: "#000000", backgroundOpacity: .58, backgroundMode: "line", backgroundWidth: 18, backgroundHeight: 8, radius: 5, animation: "fade" } },
-        { name: "知识媒体蓝", category: "知识教育", style: { fontFamily: "Microsoft YaHei", fontSize: 65, fontWeight: 800, color: "#ffffff", highlight: "#5ab6ff", highlightEnabled: true, stroke: 4, strokeColor: "#102235", shadow: 2, shadowColor: "#000000", shadowOpacity: .72, shadowBlur: 4, shadowDistance: 3, backgroundEnabled: false, animation: "karaoke" } },
-        { name: "知识重点红框", category: "知识教育", style: { fontFamily: "Arial Black", fontSize: 65, fontWeight: 900, color: "#ffffff", highlight: "#ff5a5a", highlightEnabled: true, stroke: 5, strokeColor: "#201010", shadow: 2, shadowColor: "#000000", shadowOpacity: .75, shadowBlur: 3, shadowDistance: 3, backgroundEnabled: true, background: "#281313", backgroundOpacity: .72, backgroundMode: "line", backgroundWidth: 18, backgroundHeight: 9, radius: 8, animation: "line-pulse" } },
-        { name: "新闻下三分之一", category: "简洁专业", style: { fontFamily: "Microsoft YaHei", fontSize: 65, fontWeight: 700, color: "#ffffff", highlight: "#f0f0f0", highlightEnabled: false, stroke: 0, strokeColor: "#000000", shadow: 0, backgroundEnabled: true, background: "#161b22", backgroundOpacity: .92, backgroundMode: "block", backgroundWidth: 28, backgroundHeight: 10, radius: 0, animation: "fade" } },
-        { name: "动感青黄逐字", category: "娱乐综艺", style: { fontFamily: "Impact", fontSize: 65, fontWeight: 900, color: "#46e6ed", highlight: "#fff34c", highlightEnabled: true, stroke: 5, strokeColor: "#102124", shadow: 4, shadowColor: "#00838a", shadowOpacity: .68, shadowBlur: 7, shadowDistance: 2, backgroundEnabled: false, animation: "karaoke" } },
-        { name: "电影白字黑带", category: "影视叙事", style: { fontFamily: "Arial", fontSize: 65, fontWeight: 700, color: "#f8f8f8", highlight: "#f8f8f8", highlightEnabled: false, stroke: 1, strokeColor: "#000000", shadow: 2, shadowColor: "#000000", shadowOpacity: .8, shadowBlur: 4, shadowDistance: 2, backgroundEnabled: true, background: "#000000", backgroundOpacity: .7, backgroundMode: "block", backgroundWidth: 26, backgroundHeight: 8, radius: 0, animation: "fade" } },
-        { name: "标题爆炸黄字", category: "强冲击标题", style: { fontFamily: "Impact", fontSize: 65, fontWeight: 900, color: "#ffe928", highlight: "#ffffff", highlightEnabled: true, stroke: 8, strokeColor: "#0b0b0b", shadow: 5, shadowColor: "#e43b26", shadowOpacity: .9, shadowBlur: 2, shadowDistance: 6, backgroundEnabled: false, animation: "line-pulse" } },
-        { name: "白字红底标签", category: "强冲击标题", style: { fontFamily: "Arial Black", fontSize: 65, fontWeight: 900, color: "#ffffff", highlight: "#ffe868", highlightEnabled: true, stroke: 0, strokeColor: "#000000", shadow: 0, backgroundEnabled: true, background: "#e1282d", backgroundOpacity: .96, backgroundMode: "block", backgroundWidth: 24, backgroundHeight: 12, radius: 5, animation: "line-pulse" } },
-        { name: "双层描边漫画", category: "强冲击标题", style: { fontFamily: "Arial Black", fontSize: 65, fontWeight: 900, color: "#ffffff", highlight: "#66e3ff", highlightEnabled: true, stroke: 8, strokeColor: "#151515", shadow: 5, shadowColor: "#ffffff", shadowOpacity: .75, shadowBlur: 0, shadowDistance: 2, backgroundEnabled: false, animation: "karaoke" } },
-        { name: "生活方式奶白", category: "生活方式", style: { fontFamily: "Microsoft YaHei", fontSize: 65, fontWeight: 700, color: "#fffaf1", highlight: "#e9b5a7", highlightEnabled: true, stroke: 2, strokeColor: "#6e5550", shadow: 3, shadowColor: "#2a1f1c", shadowOpacity: .48, shadowBlur: 6, shadowDistance: 3, backgroundEnabled: false, animation: "fade" } },
-        { name: "清新薄荷卡片", category: "生活方式", style: { fontFamily: "Segoe UI", fontSize: 65, fontWeight: 750, color: "#173a35", highlight: "#ffffff", highlightEnabled: true, stroke: 0, strokeColor: "#000000", shadow: 1, shadowColor: "#18483f", shadowOpacity: .24, shadowBlur: 4, shadowDistance: 2, backgroundEnabled: true, background: "#bff3df", backgroundOpacity: .94, backgroundMode: "line", backgroundWidth: 20, backgroundHeight: 10, radius: 16, animation: "fade" } },
-        { name: "财经金黑标题", category: "商业财经", style: { fontFamily: "Times New Roman", fontSize: 65, fontWeight: 900, color: "#f4cf67", highlight: "#ffffff", highlightEnabled: true, stroke: 4, strokeColor: "#17130a", shadow: 4, shadowColor: "#000000", shadowOpacity: .85, shadowBlur: 6, shadowDistance: 4, backgroundEnabled: true, background: "#111111", backgroundOpacity: .82, backgroundMode: "block", backgroundWidth: 24, backgroundHeight: 10, radius: 3, animation: "fade" } },
-        { name: "商业蓝白数据", category: "商业财经", style: { fontFamily: "Arial", fontSize: 65, fontWeight: 800, color: "#ffffff", highlight: "#55b8ff", highlightEnabled: true, stroke: 3, strokeColor: "#0b2440", shadow: 2, shadowColor: "#000000", shadowOpacity: .65, shadowBlur: 4, shadowDistance: 2, backgroundEnabled: true, background: "#102a46", backgroundOpacity: .86, backgroundMode: "line", backgroundWidth: 18, backgroundHeight: 8, radius: 5, animation: "karaoke" } },
-        { name: "游戏紫蓝霓虹", category: "游戏科技", style: { fontFamily: "Arial Black", fontSize: 65, fontWeight: 900, color: "#8ff7ff", highlight: "#ff77ee", highlightEnabled: true, stroke: 4, strokeColor: "#170b2e", shadow: 6, shadowColor: "#8a43ff", shadowOpacity: .85, shadowBlur: 10, shadowDistance: 1, glow: 9, glowColor: "#5e35ff", backgroundEnabled: false, animation: "line-pulse" } },
-        { name: "电竞红黑警报", category: "游戏科技", style: { fontFamily: "Impact", fontSize: 65, fontWeight: 900, color: "#ffffff", highlight: "#ff3d47", highlightEnabled: true, stroke: 7, strokeColor: "#120506", shadow: 4, shadowColor: "#ff1d2d", shadowOpacity: .72, shadowBlur: 8, shadowDistance: 2, backgroundEnabled: false, animation: "karaoke" } },
-        { name: "纪录片细白字", category: "影视叙事", style: { fontFamily: "Times New Roman", fontSize: 65, fontWeight: 500, color: "#f4f2ed", highlight: "#f4f2ed", highlightEnabled: false, stroke: 1, strokeColor: "#161616", shadow: 4, shadowColor: "#000000", shadowOpacity: .78, shadowBlur: 7, shadowDistance: 3, backgroundEnabled: false, animation: "fade" } },
-        { name: "悬疑红色关键词", category: "影视叙事", style: { fontFamily: "Microsoft YaHei", fontSize: 65, fontWeight: 800, color: "#e8e8e8", highlight: "#d8323d", highlightEnabled: true, stroke: 4, strokeColor: "#101010", shadow: 5, shadowColor: "#000000", shadowOpacity: .9, shadowBlur: 8, shadowDistance: 3, backgroundEnabled: false, animation: "karaoke" } },
-        { name: "儿童彩糖卡片", category: "娱乐综艺", style: { fontFamily: "Microsoft YaHei", fontSize: 65, fontWeight: 900, color: "#ffffff", highlight: "#ffe35a", highlightEnabled: true, stroke: 5, strokeColor: "#5a3180", shadow: 4, shadowColor: "#2d1740", shadowOpacity: .7, shadowBlur: 4, shadowDistance: 4, backgroundEnabled: true, background: "#ed6eb2", backgroundOpacity: .88, backgroundMode: "block", backgroundWidth: 24, backgroundHeight: 12, radius: 22, animation: "line-pulse" } },
-        { name: "参考字幕 · 夫妻口播白字黑边", category: "参考视频效果", style: { fontFamily: "Arial Black", fontSize: 65, fontWeight: 900, textCase: "upper", color: "#ffffff", highlight: "#ffffff", highlightEnabled: false, highlightScale: 1, stroke: 4, strokeColor: "#080808", shadow: 0, backgroundEnabled: false, animation: "fade", captionYRatio: 0.60, captionLines: 2 } },
-        { name: "参考字幕 · 赛事荧光绿重点", category: "参考视频效果", style: { fontFamily: "Arial Black", fontSize: 65, fontWeight: 900, textCase: "upper", color: "#ffffff", highlight: "#39f21d", highlightEnabled: true, highlightScale: 1.14, keywordMode: true, stroke: 4, strokeColor: "#080808", shadow: 0, backgroundEnabled: false, animation: "fade", captionYRatio: 0.29, captionLines: 2 } },
-        { name: "参考字幕 · 活动亮黄重点", category: "参考视频效果", style: { fontFamily: "Arial Black", fontSize: 65, fontWeight: 900, textCase: "upper", color: "#ffffff", highlight: "#ffe52b", highlightEnabled: true, highlightScale: 1.14, keywordMode: true, stroke: 4, strokeColor: "#080808", shadow: 0, backgroundEnabled: false, animation: "fade", captionYRatio: 0.29, captionLines: 2 } },
-        { name: "参考字幕 · 祷告白字轻影", category: "参考视频效果", style: { fontFamily: "Arial", fontSize: 65, fontWeight: 600, textCase: "none", color: "#ffffff", highlight: "#ffffff", highlightEnabled: false, highlightScale: 1, stroke: 0, strokeColor: "#000000", shadow: 2, shadowColor: "#000000", shadowOpacity: .64, shadowBlur: 4, shadowDistance: 2, backgroundEnabled: false, animation: "fade", captionYRatio: 0.82, captionLines: 2 } },
+        { name: "巨兽漫画粗描边", category: "热门创作者", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#ffe339", highlightEnabled: true, stroke: 7, strokeColor: "#080808", shadow: 3, shadowColor: "#000000", shadowOpacity: .9, shadowBlur: 2, shadowDistance: 4, backgroundEnabled: false, animation: "line-pulse" } },
+        { name: "逐字卡拉OK", category: "热门创作者", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#37ef75", highlightEnabled: true, stroke: 5, strokeColor: "#111111", shadow: 2, shadowColor: "#000000", shadowOpacity: .8, shadowBlur: 3, shadowDistance: 3, backgroundEnabled: false, animation: "karaoke" } },
+        { name: "深潜蓝绿", category: "热门创作者", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#e9ffff", highlight: "#41e6cf", highlightEnabled: true, stroke: 4, strokeColor: "#072a35", shadow: 4, shadowColor: "#001319", shadowOpacity: .85, shadowBlur: 7, shadowDistance: 3, backgroundEnabled: true, background: "#073745", backgroundOpacity: .78, backgroundMode: "line", backgroundWidth: 18, backgroundHeight: 9, radius: 10, animation: "karaoke" } },
+        { name: "创作者黄标", category: "热门创作者", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#ffd528", highlightEnabled: true, stroke: 5, strokeColor: "#161616", shadow: 3, shadowColor: "#000000", shadowOpacity: .8, shadowBlur: 4, shadowDistance: 4, backgroundEnabled: false, animation: "line-pulse" } },
+        { name: "播客白黑块", category: "播客访谈", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#111111", highlight: "#ffffff", highlightEnabled: true, stroke: 0, strokeColor: "#000000", shadow: 0, backgroundEnabled: true, background: "#ffffff", backgroundOpacity: .94, backgroundMode: "line", backgroundWidth: 20, backgroundHeight: 10, radius: 6, animation: "fade" } },
+        { name: "播客暖橙重点", category: "播客访谈", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#ff8a3d", highlightEnabled: true, stroke: 4, strokeColor: "#24160d", shadow: 3, shadowColor: "#000000", shadowOpacity: .8, shadowBlur: 4, shadowDistance: 3, backgroundEnabled: false, animation: "karaoke" } },
+        { name: "绿色关键词", category: "热门创作者", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#53ed83", highlightEnabled: true, stroke: 5, strokeColor: "#101814", shadow: 2, shadowColor: "#000000", shadowOpacity: .75, shadowBlur: 4, shadowDistance: 3, backgroundEnabled: false, animation: "karaoke" } },
+        { name: "弹跳粉紫重点", category: "娱乐综艺", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#ff72d0", highlightEnabled: true, stroke: 5, strokeColor: "#24132b", shadow: 4, shadowColor: "#7a2e86", shadowOpacity: .7, shadowBlur: 8, shadowDistance: 2, backgroundEnabled: false, animation: "line-pulse" } },
+        { name: "综艺蓝黄撞色", category: "娱乐综艺", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#48c8ff", highlight: "#ffe45a", highlightEnabled: true, stroke: 6, strokeColor: "#101a29", shadow: 3, shadowColor: "#000000", shadowOpacity: .85, shadowBlur: 3, shadowDistance: 4, backgroundEnabled: false, animation: "line-pulse" } },
+        { name: "极简无描边", category: "简洁专业", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#ffffff", highlightEnabled: false, stroke: 0, strokeColor: "#000000", shadow: 4, shadowColor: "#000000", shadowOpacity: .72, shadowBlur: 7, shadowDistance: 3, backgroundEnabled: false, animation: "fade" } },
+        { name: "极简半透明底", category: "简洁专业", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#ffffff", highlightEnabled: false, stroke: 0, strokeColor: "#000000", shadow: 0, backgroundEnabled: true, background: "#000000", backgroundOpacity: .58, backgroundMode: "line", backgroundWidth: 18, backgroundHeight: 8, radius: 5, animation: "fade" } },
+        { name: "知识媒体蓝", category: "知识教育", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#5ab6ff", highlightEnabled: true, stroke: 4, strokeColor: "#102235", shadow: 2, shadowColor: "#000000", shadowOpacity: .72, shadowBlur: 4, shadowDistance: 3, backgroundEnabled: false, animation: "karaoke" } },
+        { name: "知识重点红框", category: "知识教育", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#ff5a5a", highlightEnabled: true, stroke: 5, strokeColor: "#201010", shadow: 2, shadowColor: "#000000", shadowOpacity: .75, shadowBlur: 3, shadowDistance: 3, backgroundEnabled: true, background: "#281313", backgroundOpacity: .72, backgroundMode: "line", backgroundWidth: 18, backgroundHeight: 9, radius: 8, animation: "line-pulse" } },
+        { name: "新闻下三分之一", category: "简洁专业", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#f0f0f0", highlightEnabled: false, stroke: 0, strokeColor: "#000000", shadow: 0, backgroundEnabled: true, background: "#161b22", backgroundOpacity: .92, backgroundMode: "block", backgroundWidth: 28, backgroundHeight: 10, radius: 0, animation: "fade" } },
+        { name: "动感青黄逐字", category: "娱乐综艺", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#46e6ed", highlight: "#fff34c", highlightEnabled: true, stroke: 5, strokeColor: "#102124", shadow: 4, shadowColor: "#00838a", shadowOpacity: .68, shadowBlur: 7, shadowDistance: 2, backgroundEnabled: false, animation: "karaoke" } },
+        { name: "电影白字黑带", category: "影视叙事", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#f8f8f8", highlight: "#f8f8f8", highlightEnabled: false, stroke: 1, strokeColor: "#000000", shadow: 2, shadowColor: "#000000", shadowOpacity: .8, shadowBlur: 4, shadowDistance: 2, backgroundEnabled: true, background: "#000000", backgroundOpacity: .7, backgroundMode: "block", backgroundWidth: 26, backgroundHeight: 8, radius: 0, animation: "fade" } },
+        { name: "标题爆炸黄字", category: "强冲击标题", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffe928", highlight: "#ffffff", highlightEnabled: true, stroke: 8, strokeColor: "#0b0b0b", shadow: 5, shadowColor: "#e43b26", shadowOpacity: .9, shadowBlur: 2, shadowDistance: 6, backgroundEnabled: false, animation: "line-pulse" } },
+        { name: "白字红底标签", category: "强冲击标题", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#ffe868", highlightEnabled: true, stroke: 0, strokeColor: "#000000", shadow: 0, backgroundEnabled: true, background: "#e1282d", backgroundOpacity: .96, backgroundMode: "block", backgroundWidth: 24, backgroundHeight: 12, radius: 5, animation: "line-pulse" } },
+        { name: "双层描边漫画", category: "强冲击标题", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#66e3ff", highlightEnabled: true, stroke: 8, strokeColor: "#151515", shadow: 5, shadowColor: "#ffffff", shadowOpacity: .75, shadowBlur: 0, shadowDistance: 2, backgroundEnabled: false, animation: "karaoke" } },
+        { name: "生活方式奶白", category: "生活方式", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#fffaf1", highlight: "#e9b5a7", highlightEnabled: true, stroke: 2, strokeColor: "#6e5550", shadow: 3, shadowColor: "#2a1f1c", shadowOpacity: .48, shadowBlur: 6, shadowDistance: 3, backgroundEnabled: false, animation: "fade" } },
+        { name: "清新薄荷卡片", category: "生活方式", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#173a35", highlight: "#ffffff", highlightEnabled: true, stroke: 0, strokeColor: "#000000", shadow: 1, shadowColor: "#18483f", shadowOpacity: .24, shadowBlur: 4, shadowDistance: 2, backgroundEnabled: true, background: "#bff3df", backgroundOpacity: .94, backgroundMode: "line", backgroundWidth: 20, backgroundHeight: 10, radius: 16, animation: "fade" } },
+        { name: "财经金黑标题", category: "商业财经", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#f4cf67", highlight: "#ffffff", highlightEnabled: true, stroke: 4, strokeColor: "#17130a", shadow: 4, shadowColor: "#000000", shadowOpacity: .85, shadowBlur: 6, shadowDistance: 4, backgroundEnabled: true, background: "#111111", backgroundOpacity: .82, backgroundMode: "block", backgroundWidth: 24, backgroundHeight: 10, radius: 3, animation: "fade" } },
+        { name: "商业蓝白数据", category: "商业财经", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#55b8ff", highlightEnabled: true, stroke: 3, strokeColor: "#0b2440", shadow: 2, shadowColor: "#000000", shadowOpacity: .65, shadowBlur: 4, shadowDistance: 2, backgroundEnabled: true, background: "#102a46", backgroundOpacity: .86, backgroundMode: "line", backgroundWidth: 18, backgroundHeight: 8, radius: 5, animation: "karaoke" } },
+        { name: "游戏紫蓝霓虹", category: "游戏科技", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#8ff7ff", highlight: "#ff77ee", highlightEnabled: true, stroke: 4, strokeColor: "#170b2e", shadow: 6, shadowColor: "#8a43ff", shadowOpacity: .85, shadowBlur: 10, shadowDistance: 1, glow: 9, glowColor: "#5e35ff", backgroundEnabled: false, animation: "line-pulse" } },
+        { name: "电竞红黑警报", category: "游戏科技", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#ff3d47", highlightEnabled: true, stroke: 7, strokeColor: "#120506", shadow: 4, shadowColor: "#ff1d2d", shadowOpacity: .72, shadowBlur: 8, shadowDistance: 2, backgroundEnabled: false, animation: "karaoke" } },
+        { name: "纪录片细白字", category: "影视叙事", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#f4f2ed", highlight: "#f4f2ed", highlightEnabled: false, stroke: 1, strokeColor: "#161616", shadow: 4, shadowColor: "#000000", shadowOpacity: .78, shadowBlur: 7, shadowDistance: 3, backgroundEnabled: false, animation: "fade" } },
+        { name: "悬疑红色关键词", category: "影视叙事", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#e8e8e8", highlight: "#d8323d", highlightEnabled: true, stroke: 4, strokeColor: "#101010", shadow: 5, shadowColor: "#000000", shadowOpacity: .9, shadowBlur: 8, shadowDistance: 3, backgroundEnabled: false, animation: "karaoke" } },
+        { name: "儿童彩糖卡片", category: "娱乐综艺", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, color: "#ffffff", highlight: "#ffe35a", highlightEnabled: true, stroke: 5, strokeColor: "#5a3180", shadow: 4, shadowColor: "#2d1740", shadowOpacity: .7, shadowBlur: 4, shadowDistance: 4, backgroundEnabled: true, background: "#ed6eb2", backgroundOpacity: .88, backgroundMode: "block", backgroundWidth: 24, backgroundHeight: 12, radius: 22, animation: "line-pulse" } },
+        { name: "参考字幕 · 夫妻口播白字黑边", category: "参考视频效果", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, textCase: "upper", color: "#ffffff", highlight: "#ffffff", highlightEnabled: false, highlightScale: 1, stroke: 4, strokeColor: "#080808", shadow: 0, backgroundEnabled: false, animation: "fade", captionYRatio: 0.60, captionLines: 2 } },
+        { name: "参考字幕 · 赛事荧光绿重点", category: "参考视频效果", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, textCase: "upper", color: "#ffffff", highlight: "#39f21d", highlightEnabled: true, highlightScale: 1.14, keywordMode: true, stroke: 4, strokeColor: "#080808", shadow: 0, backgroundEnabled: false, animation: "fade", captionYRatio: 0.29, captionLines: 2 } },
+        { name: "参考字幕 · 活动亮黄重点", category: "参考视频效果", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, textCase: "upper", color: "#ffffff", highlight: "#ffe52b", highlightEnabled: true, highlightScale: 1.14, keywordMode: true, stroke: 4, strokeColor: "#080808", shadow: 0, backgroundEnabled: false, animation: "fade", captionYRatio: 0.29, captionLines: 2 } },
+        { name: "参考字幕 · 祷告白字轻影", category: "参考视频效果", style: { fontFamily: "Arial Black", fontSize: 75, fontWeight: 800, textCase: "none", color: "#ffffff", highlight: "#ffffff", highlightEnabled: false, highlightScale: 1, stroke: 0, strokeColor: "#000000", shadow: 2, shadowColor: "#000000", shadowOpacity: .64, shadowBlur: 4, shadowDistance: 2, backgroundEnabled: false, animation: "fade", captionYRatio: 0.82, captionLines: 2 } },
+        ...videoKitMigratedCaptionPresets,
       ];
       presets.sort((left, right) => Number(right.category === "参考视频效果") - Number(left.category === "参考视频效果"));
       const captionAnimations = [
@@ -1150,7 +1151,7 @@
       ];
       let customPresets = [];
       function unwrap(result) {
-        if (!result?.ok) throw new Error(result?.error?.message || "操作失败");
+        if (!result?.ok) throw Object.assign(new Error(result?.error?.message || "操作失败"), {code:result?.error?.code || "ERROR"});
         return result.value;
       }
       function toast(text) {
@@ -1287,7 +1288,7 @@
           }
           unwrap(await window.native.ping());
           return window.native;
-        })();
+        })().catch(error=>{bridgePromise=null;throw error;});
         return bridgePromise;
       }
       async function nativeCall(name, ...args) {
@@ -1491,8 +1492,8 @@
           timelineMarkers: [],
           captionLines: 1,
           captionStyle: {
-            fontFamily: "Helvetica",
-            fontSize: 58,
+            fontFamily: "Arial Black",
+            fontSize: 75,
             fontWeight: 800,
             fontItalic: false,
             fontUnderline: false,
@@ -2024,6 +2025,9 @@
           }
       }
       function reconcileStaleAlignedMismatchHints() {
+        // A French/Haitian near match is deliberately unresolved. English
+        // cleanup must not silently accept it when opening a project.
+        if (!['en','auto'].includes(String(state.manuscriptLanguage || state.creationLanguage || 'en'))) return 0;
         const groups=new Map();
         const captions=Array.isArray(state.captions)?state.captions:[];
         for (const caption of captions) for (const word of (Array.isArray(caption?.words)?caption.words:[])) {

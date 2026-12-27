@@ -336,10 +336,59 @@
 }
 .sidebody .presets .caption-preset-folder > summary::after { bottom: 0; }
 .sidebody .presets .caption-preset-folder[open]::after { bottom: 0; }
-.sidebody .presets .caption-preset-folder > .preset-grid {
-  gap: 4px 6px;
-  padding: 4px 0 1px;
+.sidebody .presets .caption-preset-folder {
+  margin: 11px 0;
+  padding: 0;
+  border-color: #3b414b;
+  background: #15191f;
 }
+.sidebody .presets .caption-preset-folder[open] {
+  border-color: #4b5e75;
+  background: #121820;
+}
+.sidebody .presets .caption-preset-folder {
+  margin: 3px 0;
+  padding: 0;
+}
+.sidebody .presets .caption-preset-folder > summary {
+  min-height: 32px;
+  padding: 0 10px;
+  border-bottom: 1px solid #343c47;
+}
+.sidebody .presets .caption-preset-folder > .preset-grid {
+  gap: 10px 10px;
+  padding: 9px 8px 10px;
+}
+.sidebody .presets .videokit-category-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 3px 0 5px;
+}
+.sidebody .presets .videokit-category-nav button {
+  max-width: 100%;
+  padding: 3px 6px;
+  border: 1px solid #343d4b;
+  border-radius: 10px;
+  color: #c5d4e8;
+  background: #182230;
+  font-size: 9px;
+  text-align: left;
+  cursor: pointer;
+}
+.sidebody .presets .videokit-category-nav button:hover {
+  border-color: #61aaff;
+  background: #20344c;
+}
+.sidebody .presets .preset-actions-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 12px 0 4px;
+  border-top: 1px solid #39424f;
+}
+.sidebody .presets .preset-actions-footer .btn { min-height: 30px; }
 .sidebody .presets .preset,
 .sidebody .presets .preset:hover,
 .sidebody .presets .preset:focus-visible {
@@ -353,6 +402,28 @@
 .sidebody .presets .preset {
   height: 56px;
   padding: 2px;
+}
+.sidebody .presets .preset:has(.videokit-preset-thumb) {
+  height: 188px;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 6px 4px 7px;
+  position: relative;
+  overflow: visible;
+  border: 1px solid #303b49;
+  border-radius: 6px;
+  background: #10151c;
+}
+.sidebody .presets .videokit-preset-thumb {
+  display: block;
+  flex: 0 0 auto;
+  width: 76px;
+  height: 136px;
+  max-width: 100%;
+  object-fit: fill;
+  background: #171923;
+  border: 1px solid #303541;
+  border-radius: 3px;
 }
 .sidebody .presets .preset > .small {
   margin-top: 2px;
@@ -401,8 +472,9 @@
   top: auto;
   right: auto;
   align-self: flex-end;
-  flex: 0 0 22px;
+  flex: 0 0 auto;
   min-height: 20px;
+  gap: 2px;
 }
 .sidebody .presets .preset-custom .preset-actions button,
 .sidebody .presets .preset-custom .preset-actions .preset-del-btn {
@@ -437,8 +509,9 @@
   top: auto;
   right: auto;
   align-self: flex-end;
-  flex: 0 0 22px;
+  flex: 0 0 auto;
   min-height: 20px;
+  gap: 2px;
 }
 .sidebody .presets .preset-system .preset-actions button {
   position: static;
@@ -450,6 +523,18 @@
   padding: 0 5px;
   border-radius: 4px;
   font-size: 11px;
+}
+.sidebody .presets .preset-actions .preset-favorite-btn {
+  width: 20px;
+  min-width: 20px;
+  padding: 0;
+  color: #b8c2d0;
+  font-size: 15px;
+  line-height: 1;
+}
+.sidebody .presets .preset-actions .preset-favorite-btn.active {
+  color: #ffd454;
+  border-color: rgba(255, 212, 84, .55);
 }
 .sidebody .presets .preset-system .captionobject {
   align-self: center;

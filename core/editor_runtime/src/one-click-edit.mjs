@@ -50,7 +50,7 @@ export function uncertainCorrectedRetakes(operations=[]) {
   const result=[];
   for(let i=0;i<live.length-1;i++){
     const first=live[i],next=live[i+1],expected=oneClickWords(first.expected?.display).join(' ');
-    if(!expected || oneClickWords(first.spoken.display).join(' ')===expected || next.expected)continue;
+    if(first.reviewResolved || !expected || oneClickWords(first.spoken.display).join(' ')===expected || next.expected)continue;
     if(oneClickWords(next.spoken.display).join(' ')!==expected || next.spoken.start-first.spoken.end>2)continue;
     result.push({id:`oneclick-retake-${i}`,type:'mismatch',label:'疑似读错后重读',start:first.spoken.start,end:first.spoken.end,
       spokenText:first.spoken.display,expectedText:first.expected.display,confirmedCut:false,needsAudioReview:true,action:'review',

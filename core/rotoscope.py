@@ -447,41 +447,19 @@ def _matting_binary(name, app=None):
 
 
 def _ort_provider_order(platform):
-    if platform == 'darwin':
-        return ('CoreMLExecutionProvider', 'CPUExecutionProvider')
-    if platform == 'win32':
-        return ('CUDAExecutionProvider', 'DmlExecutionProvider', 'CPUExecutionProvider')
-    return ('CUDAExecutionProvider', 'CPUExecutionProvider')
+    return ('CoreMLExecutionProvider','CPUExecutionProvider')
 
 
 def _create_ort_session(ort, model_path, session_options):
-    """Prefer CUDA, DirectML, Core ML, then CPU; report the backend used."""
-    # Load the CUDA wheel's bundled DLL dependencies before constructing any
-    # session, including person selection and timeline preview.
-    if sys.platform == 'win32' and hasattr(ort, 'preload_dlls'):
-        try:
-            ort.preload_dlls()
-        except Exception:
-            pass
+    """Prefer Core ML, then CPU; report the backend used."""
     available = set(ort.get_available_providers())
     failures = []
-    if sys.platform == 'darwin':
-        session_options.intra_op_num_threads = 2
-        session_options.inter_op_num_threads = 1
+    session_options.intra_op_num_threads = 2
+    session_options.inter_op_num_threads = 1
     for provider in _ort_provider_order(sys.platform):
         if provider not in available:
             continue
-        if provider == 'CUDAExecutionProvider':
-            # Keep CUDA inference from creating a worker for every logical CPU.
-            # The RVM frame loop is recurrent and the app also decodes, composites,
-            # and encodes frames concurrently; a large ORT pool oversubscribes the
-            # CPU and can leave the GPU waiting between frames.
-            session_options.intra_op_num_threads = 2
-        if provider == 'DmlExecutionProvider':
-            session_options.enable_mem_pattern = False
-            session_options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        else:
-            session_options.enable_mem_pattern = True
+        session_options.enable_mem_pattern = True
         requested = [provider] if provider == 'CPUExecutionProvider' else [provider, 'CPUExecutionProvider']
         try:
             session = ort.InferenceSession(str(model_path), sess_options=session_options, providers=requested)
@@ -494,9 +472,7 @@ def _create_ort_session(ort, model_path, session_options):
 
 
 def _provider_label(provider):
-    return {'CUDAExecutionProvider': 'GPU（NVIDIA CUDA）',
-            'DmlExecutionProvider': 'GPU（DirectML）',
-            'CoreMLExecutionProvider': 'Apple Core ML（允许 CPU 回退）'}.get(provider, 'CPU')
+    return {'CoreMLExecutionProvider': 'Apple Core ML（允许 CPU 回退）'}.get(provider, 'CPU')
 
 
 class RotoscopeWindow:
@@ -2116,13 +2092,9 @@ class RotoscopeWindow:
         try:
             import onnxruntime as ort
         except ImportError as exc:
-            raise RuntimeError('缺少 Mac 抠图推理组件 ONNX Runtime，请修复应用运行库后重启。' if sys.platform == 'darwin' else '缺少 ONNX Runtime，请安装推理组件后重启应用。') from exc
+            raise RuntimeError(('缺少 Mac 抠图推理组件 ONNX Runtime，请修复应用运行库后重启。')) from exc
 
-        if sys.platform == 'win32' and hasattr(ort, 'preload_dlls'):
-            try:
-                ort.preload_dlls()
-            except Exception:
-                pass
+        pass
         metadata = _run_silent([ffprobe, '-v', 'error', '-protocol_whitelist', 'file,crypto,data',
             '-select_streams', 'v:0', '-show_entries', 'stream=r_frame_rate,pix_fmt', '-show_entries',
             'format=duration', '-of', 'json', str(source)],

@@ -1,4 +1,4 @@
-"""Shared compact Windows desktop styling and native icon controls."""
+"""Shared macOS desktop styling and native icon controls."""
 import os
 import sys
 from pathlib import Path
@@ -27,12 +27,8 @@ ICON_FONT = ('Segoe MDL2 Assets', 12)
 UI_FONT = ('Microsoft YaHei UI', 10)
 
 
-if sys.platform == 'darwin':
-    ICONS = dict(copy='复制', undo='撤销', redo='重做', history='历史',
-                 more='更多', folder='浏览', download='下载', cancel='取消',
-                 clear='清空', settings='设置', note='备注', tidy='整理',
-                 search='搜索', sun='浅色', moon='深色', fill='填入')
-    ICON_FONT = UI_FONT = ('PingFang SC', 12)
+ICONS = dict(copy='复制', undo='撤销', redo='重做', history='历史', more='更多', folder='浏览', download='下载', cancel='取消', clear='清空', settings='设置', note='备注', tidy='整理', search='搜索', sun='浅色', moon='深色', fill='填入')
+ICON_FONT = UI_FONT = ('PingFang SC', 12)
 
 
 class ToolTip:
@@ -71,13 +67,13 @@ class ToolTip:
 
 def icon_button(parent, icon, tooltip, command):
     button = ttk.Button(parent, text=ICONS[icon], command=command,
-                        style='Icon.TButton', width=(0 if sys.platform == 'darwin' else 2), takefocus=True)
+                        style='Icon.TButton', width=((0)), takefocus=True)
     button.tooltip = ToolTip(button, tooltip)
     return button
 
 
 def icon_menu(parent, icon, tooltip):
-    button = ttk.Button(parent, text=ICONS[icon], style='Icon.TButton', width=(0 if sys.platform == 'darwin' else 2),
+    button = ttk.Button(parent, text=ICONS[icon], style='Icon.TButton', width=((0)),
                         takefocus=False, cursor='hand2')
     menu = DarkPopupMenu(button, PALETTES['深色'])
     button.configure(command=menu.post)
@@ -391,36 +387,19 @@ def add_theme_menu(menu, variable, command):
 
 
 def set_window_icon(window, kind):
-    directory = Path(getattr(sys, '_MEIPASS', Path(__file__).parent)) / 'assets'
-    icon = directory / f'{kind}.ico'
-    if icon.is_file():
+    directory=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[2]))/'assets'
+    candidates=(directory/f'{kind}.png',directory/'剪辑助手图标-128.png')
+    icon=next((p for p in candidates if p.is_file()),None)
+    if icon is not None:
         try:
-            window.iconbitmap(str(icon))
-        except tk.TclError:
-            pass
+            photo=tk.PhotoImage(master=window,file=str(icon))
+            window.iconphoto(True,photo)
+            window._clipassistant_icon_photo=photo
+        except tk.TclError:pass
 
 
 def native_caption(window, colors, dark):
-    if os.name != 'nt' or not window.winfo_exists():
-        return
-    import ctypes
-    from ctypes import wintypes
-    user = ctypes.WinDLL('user32')
-    user.GetParent.argtypes = [wintypes.HWND]
-    user.GetParent.restype = wintypes.HWND
-    hwnd = user.GetParent(window.winfo_id())
-    dwm = ctypes.WinDLL('dwmapi')
-    dwm.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD,
-                                         ctypes.c_void_p, wintypes.DWORD]
-    def attribute(number, value):
-        data = ctypes.c_int(value)
-        dwm.DwmSetWindowAttribute(hwnd, number, ctypes.byref(data), ctypes.sizeof(data))
-    def color(value):
-        return int(value[5:7] + value[3:5] + value[1:3], 16)
-    attribute(20, int(dark))
-    attribute(33, 2)
-    attribute(35, color(colors['toolbar']))
-    attribute(36, color(colors['fg']))
+    return
 
 
 def apply_appearance(root, appearance):

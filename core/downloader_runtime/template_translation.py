@@ -195,7 +195,7 @@ def save_translation_cache(path, cache):
 
 
 def _translation_runtime():
-    executable = 'node.exe' if os.name == 'nt' else 'node'
+    executable = 'node'
     if getattr(sys, 'frozen', False):
         install_root = Path(os.environ.get('CLIPASSIST_ENGINE_DIR') or Path(sys.executable).resolve().parent / '剪辑助手内核')
         if sys.platform == 'darwin' and not os.environ.get('CLIPASSIST_ENGINE_DIR'):
@@ -205,7 +205,12 @@ def _translation_runtime():
                   '剪辑界面' / 'src' / 'template-translation.mjs')
     else:
         core_root = Path(__file__).resolve().parents[1]
-        node = core_root / 'editor_runtime' / 'node.exe'
+        import shutil
+        candidates=[core_root.parent/'.build'/'toolchain'/'node'/'bin'/'node',
+                    Path('/Applications/剪辑助手.app/Contents/Resources/剪辑助手内核/runtime/node/node')]
+        located=shutil.which('node')
+        if located:candidates.append(Path(located))
+        node=next((candidate for candidate in candidates if candidate.is_file()),candidates[0])
         module = core_root / 'editor_runtime' / 'src' / 'template-translation.mjs'
     if not node.is_file() or not module.is_file():
         raise RuntimeError('找不到剪辑助手的翻译运行时，请先更新软件。')

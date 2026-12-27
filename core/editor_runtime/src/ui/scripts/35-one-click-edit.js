@@ -5,7 +5,7 @@ function reportOneClickEditError(error){
   $('oneClickEditStatus').textContent=`${oneClickEditStage==='configuration'?'配置失败':'处理未完成'}：${message}`;
 }
 function oneClickEditReadDraft(){
-  oneClickEditDraft.style.fontSize=clamp(Number($('oneClickEditSize').value)||65,10,180);
+  oneClickEditDraft.style.fontSize=clamp(Number($('oneClickEditSize').value)||75,10,180);
   oneClickEditDraft.lines=Number($('oneClickEditLines').value)===1?1:2;
   oneClickEditDraft.style.captionLines=oneClickEditDraft.lines;
   oneClickEditDraft.transform.width=clamp(Number($('oneClickEditWidth').value)||860,160,state.width);
@@ -36,7 +36,7 @@ function oneClickEditPaint(){
 }
 function oneClickEditFill(){
   const draft=oneClickEditDraft;
-  $('oneClickEditSize').value=draft.style.fontSize||65;$('oneClickEditLines').value=String(draft.lines);
+  $('oneClickEditSize').value=draft.style.fontSize||75;$('oneClickEditLines').value=String(draft.lines);
   $('oneClickEditWidth').value=draft.transform.width;$('oneClickEditY').value=draft.transform.y;oneClickEditPaint();
 }
 async function saveOneClickEditDraft(){
@@ -52,7 +52,7 @@ async function openOneClickEdit(){
   await loadCustomPresets();
   const saved=await nativeCall('loadOneClickPresets').catch(()=>({presets:[]}));
   const preset=(saved.presets||[]).find(p=>p.id==='one-click-edit');
-  oneClickEditDraft={style:{...state.captionStyle,...(preset?.style||{}),fontSize:65},transform:{...state.captionTransform,...(preset?.transform||{})},lines:preset?.lines||state.captionLines||2};
+  oneClickEditDraft={style:{...state.captionStyle,...(preset?.style||{}),fontSize:75,captionLines:1},transform:{...state.captionTransform,...(preset?.transform||{})},lines:1};
   const select=$('oneClickEditStyle');select.replaceChildren(new Option('当前配置','current'));
   const hidden=hiddenBuiltinCaptionPresetKeys();
   allCaptionPresets().forEach((p,index)=>{if(!p.isCustom&&presets.includes(p)&&hidden.has(builtinCaptionPresetKey(p)))return;select.add(new Option(`${p.category||'自定义'} · ${p.name}`,String(index)));});
@@ -71,13 +71,14 @@ async function startOneClickEdit(){
   const track=state.autoTranscript?.trackId||'caption';
   if(['video','audio',track,'review'].some(isTrackLocked))return $('oneClickEditStatus').textContent='请先解锁主音画、字幕和问题轨道。';
   let sourceClips=manuscriptSourceClips();if(!sourceClips.length)return $('oneClickEditStatus').textContent='时间线上没有可识别的音频片段，请先把素材放入时间线。';
-  await saveOneClickEditDraft();
   let before=null,undoLength=state.undo.length,redo=[...state.redo];const projectId=state.projectId;
   let signature=autoCaptionTimelineSignature();const inputPath=state.video.path;
   let mutated=false;
   const active=()=>{if(oneClickEditCancelled)throw Error('处理已取消');if(state.projectId!==projectId||state.video?.path!==inputPath||autoCaptionTimelineSignature()!==signature||String($('scriptText')?.value||state.script||'').trim()!==script)throw Error('工程或文案已改变，已停止应用结果');};
   oneClickEditRunning=true;oneClickEditCancelled=false;window.mediaOperationBusy=true;oneClickEditBusy(true);
   try{
+    await saveOneClickEditDraft();
+    active();
     oneClickEditStage='metadata';$('oneClickEditStatus').textContent='正在确认素材信息…';
     const metadataDeadline=Date.now()+20000;
     while(state.video?.analysisPending&&Date.now()<metadataDeadline){if(oneClickEditCancelled)throw Error('处理已取消');await new Promise(r=>setTimeout(r,200));}
@@ -85,13 +86,14 @@ async function startOneClickEdit(){
     if(state.video.analysisPending)throw Error('素材信息仍在读取，请稍后再点击开始');
     sourceClips=manuscriptSourceClips();signature=autoCaptionTimelineSignature();before=JSON.stringify(projectData(true));undoLength=state.undo.length;redo=[...state.redo];
     oneClickEditStage='model';
-    const draft=structuredClone(oneClickEditDraft),model=await nativeCall('modelStatus');if(!model.ready&&!model.installed)throw Error('请先配置可用的听写引擎或本地模型');
+    const draft=structuredClone(oneClickEditDraft); // The backend validates this project's actual engine and model.
     if(state.playing)await togglePlay();
     oneClickEditStage='recognition';$('oneClickEditStatus').textContent='正在识别并核对正确文案…';
-    const started=await nativeCall('startScriptAnalysis',{inputPath,duration:state.sourceDuration,script,scriptLanguage:$('manuscriptLanguage')?.value||'',sourceClips,removals:[],captionLines:draft.lines,naturalPunctuation:false,forceRecognition:true,preserveRetakes:true});oneClickEditJob=started.jobId;
-    let result;
-    while(true){await new Promise(r=>setTimeout(r,500));active();const job=await nativeCall('scriptAnalysisStatus',oneClickEditJob);$('oneClickEditProgress').value=Math.round(Number(job.progress||0)*70);if(job.state==='failed'||job.state==='cancelled')throw Error(job.error||'识别已取消');if(job.state==='completed'){result=job.result;break;}}
-    oneClickEditJob='';active();oneClickEditStage='verification';$('oneClickEditStatus').textContent='正在复听可安全处理的重复候选；其余问题将保留标签…';
+    oneClickEditJob='edit-'+projectId+'-'+(globalThis.crypto?.randomUUID?.()||Date.now()+'-'+Math.random());
+    const started=await nativeCall('startScriptAnalysis',{requestId:oneClickEditJob,projectSettings:{projectId,creationLanguage:state.creationLanguage,manuscriptLanguage:state.manuscriptLanguage,projectSpeechSettings:state.projectSpeechSettings},inputPath,duration:state.sourceDuration,script,scriptLanguage:$('manuscriptLanguage')?.value||'',sourceClips,removals:[],captionLines:draft.lines,naturalPunctuation:false,forceRecognition:true,preserveRetakes:true,reviewSpeech:true});if(!started.jobId)throw Error('识别服务没有返回任务编号');oneClickEditJob=started.jobId;
+    let result;const recognitionDeadline=Date.now()+Math.max(600000,Number(state.sourceDuration||0)*4000);
+    while(true){await new Promise(r=>setTimeout(r,500));active();if(Date.now()>recognitionDeadline)throw Error('识别等待超时，已停止本次任务，可以重试');const job=await nativeCall('scriptAnalysisStatus',oneClickEditJob);$('oneClickEditProgress').value=Math.round(Number(job.progress||0)*70);if(job.state==='failed'||job.state==='cancelled')throw Error(job.error||'识别已取消');if(job.state==='completed'){result=job.result;break;}}
+    oneClickEditJob='';active();oneClickEditStage='verification';$('oneClickEditStatus').textContent='正在审核红紫标记及重复候选；只保留无法确认的问题…';
     const plan=await nativeCall('oneClickEditPlan',{inputPath,duration:state.sourceDuration,script,sourceClips,operations:result.operations||[],language:$('manuscriptLanguage')?.value||'auto'});active();
     for(const pending of plan.pending.filter(p=>p.type==='mismatch')){
       for(const caption of result.captions||[])for(const word of caption.words||[]){
@@ -115,7 +117,7 @@ async function startOneClickEdit(){
       const review=bindMatchedReviewSources([{...cut,id:cut.id,issueId:cut.id,action:'cut',captionTrackId:track}],sourceClips)[0];
       if(!review)continue;state.issues.push({...cut});state.reviewCaptions.push(review);const duration=state.duration;
       deleteRepeatedReview(review.id);if(state.duration<duration-frameDuration()/2)applied++;
-      else {for(const issue of [...state.issues,...state.reviewCaptions].filter(i=>i.id===cut.id||i.issueId===cut.id)){issue.confirmedCut=false;issue.needsAudioReview=true;issue.action='review';issue.reason='复听支持重复，但无法安全定位剪切范围，保留原片供人工核对';}}
+      else {for(const issue of [...state.issues,...state.reviewCaptions].filter(i=>i.id===cut.id||i.issueId===cut.id)){issue.confirmedCut=false;issue.needsAudioReview=true;issue.action='review';issue.reason='删除候选无法安全定位剪切范围，保留原片供人工核对';}}
 
     }
     recomputeContentDuration();clampTracksToDuration();state.undo.splice(undoLength);const delta=editHistoryDelta(JSON.parse(before),projectData(true));if(delta)state.undo.push(JSON.stringify(delta));state.redo=[];
@@ -141,9 +143,8 @@ $('oneClickEditStart').onclick=async()=>{
 };
 $('oneClickEditCancel').onclick=()=>{oneClickEditCancelled=true;if(oneClickEditJob)nativeCall('cancelScriptAnalysis',oneClickEditJob).catch(()=>{});$('oneClickEditStatus').textContent='正在取消；尚未应用的结果不会写入工程。';};
 $('oneClickEditStyle').onchange=event=>{const preset=allCaptionPresets()[Number(event.target.value)];if(event.target.value!=='current'&&preset){
-  oneClickEditDraft.style=normalizedCaptionStyle(window.ClipAssistantPresetSafety.sanitizePresetStyle(preset.style));
-  if(preset.style?.captionLines!=null)oneClickEditDraft.lines=normalizeCaptionLineMode(preset.style.captionLines);
-  if(Number.isFinite(Number(preset.style?.captionYRatio)))oneClickEditDraft.transform.y=Math.round((Number(preset.style.captionYRatio)-.5)*state.height);
+  oneClickEditDraft.style={...normalizedCaptionStyle(window.ClipAssistantPresetSafety.sanitizePresetStyle(preset.style)),fontSize:75};
+  oneClickEditDraft.style.captionLines=oneClickEditDraft.lines;
 }oneClickEditFill();};
 for(const id of ['oneClickEditSize','oneClickEditLines','oneClickEditWidth','oneClickEditY'])$(id).oninput=oneClickEditPaint;
 

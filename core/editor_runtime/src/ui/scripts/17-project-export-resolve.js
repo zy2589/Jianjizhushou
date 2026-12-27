@@ -352,19 +352,26 @@ function persistedMediaItem(item, preserveWaveform = false) {
         jobs.set(job.jobId, job);
         window.lastOpenProjectExportMessage = "";
         renderOpenProjectBackgroundExports();
-        void (async () => {
+        return new Promise((resolve) => { void (async () => {
           let consecutiveErrors = 0;
           try {
             while (jobs.has(job.jobId)) {
-              await new Promise(resolve => setTimeout(resolve, 650));
+              await new Promise(resolve => setTimeout(resolve, Math.min(5000,650*(1+consecutiveErrors))));
               let status;
               try {
                 status = await nativeCall("exportStatus", job.jobId);
                 consecutiveErrors = 0;
               } catch (error) {
-                consecutiveErrors += 1;
-                if (consecutiveErrors < 6) continue;
-                throw error;
+                if(error.code==='EXPORT_JOB_NOT_FOUND') {
+                  status={state:'failed',progress:0,error:'导出任务已失效，可以重新导出'};
+                } else {
+                  consecutiveErrors += 1;
+                  job.message='导出进度暂时无法连接，正在重试；任务仍受保护';
+                  const marker=openProjectBackgroundMatchJobs.get(job.projectId);
+                  if(marker?.jobId===job.jobId){marker.reason=job.message;renderOpenProjectTabs();}
+                  renderOpenProjectBackgroundExports();
+                  continue;
+                }
               }
               job.state = status.state;
               job.progress = Number(status.progress || 0);
@@ -389,6 +396,7 @@ function persistedMediaItem(item, preserveWaveform = false) {
                   window.lastOpenProjectExportMessage = `后台导出已取消：${job.projectName}`;
                 }
                 renderOpenProjectBackgroundExports();
+                resolve(status);
                 break;
               }
             }
@@ -399,8 +407,9 @@ function persistedMediaItem(item, preserveWaveform = false) {
             window.lastOpenProjectExportMessage = `后台导出监控失败：${job.projectName} · ${error?.message || error}`;
             renderOpenProjectBackgroundExports();
             toast(window.lastOpenProjectExportMessage);
+            resolve({state:'failed',error:error?.message||String(error)});
           }
-        })();
+        })(); });
       }
       function showExportProgressPanel() {
         const modal = $("exportModal");
@@ -1107,7 +1116,7 @@ function persistedMediaItem(item, preserveWaveform = false) {
             $("exportStatus").textContent = "正在准备一键导出…";
           }
         }
-        let reservedAutoExportPath = "";
+        let reservedAutoExportPath = "", exportRequestId = "", startedExportJobId = "";
         try {
         reportExportFeedback("");
         const exportSpeed = selectedExportSpeed();
@@ -1189,7 +1198,7 @@ function persistedMediaItem(item, preserveWaveform = false) {
             clearExportPreparation();
             return reportExportFeedback('未能打开保存位置窗口，请重试选择位置。');
           }
-          if (background) reservedAutoExportPath = output;
+          if (direct) reservedAutoExportPath = output;
           $("exportSettingsModal").classList.remove("on");
           if (!background) $("exportModal").classList.add("on");
           $("cancelExport").textContent = "取消导出";
@@ -1197,13 +1206,26 @@ function persistedMediaItem(item, preserveWaveform = false) {
           $("exportStatus").textContent = "正在检查音频修复参数…";
           await ensureAudioFxHumAnalysis(true);
           $("exportStatus").textContent = "正在按预览渲染字幕…";
+          // Enable explicitly until the raw frame transport passes the full-export benchmark.
+          const liveSource = window.enableLiveCaptionExport === true && format!=="mp3" && window.ReelsCanvasRenderer && state.width>=320 && state.height>=320 && state.captions.some(c=>c.text?.trim() && state.trackVisibility?.[c.trackId || "caption"]!==false) && !state.captions.some(c=>c.compoundId) ? structuredClone({width:state.width,height:state.height,captionStyle:state.captionStyle,captionLines:state.captionLines,captionTransform:state.captionTransform,captions:state.captions,trackVisibility:state.trackVisibility,script:state.script,manuscriptLanguage:state.manuscriptLanguage}) : null;
           let captionRasters = [];
           let captionRasterDirectory = "";
           try {
-            const rendered = await rasterizeCaptionsForExport();
+            const controller = new AbortController();
+            window.captionExportController = controller;
+            $("cancelExport").disabled = false;
+            let rendered;
+            try {
+              rendered = liveSource ? {images:[{path:"pipe:3",start:0,end:exportDuration,pixelExact:true,fullFrame:true,trackId:"caption",_clipAssistantCaptionRaster:true,_clipAssistantLiveCaption:true}]} : format === "mp3" ? {images:[]} : await rasterizeCaptionsForExport(null,state,controller.signal);
+              controller.signal.throwIfAborted();
+            } finally {
+              window.captionExportController = null;
+              $("cancelExport").disabled = true;
+            }
             captionRasters = rendered.images || [];
             captionRasterDirectory = rendered.directory || "";
           } catch (error) {
+            if (error.name === "AbortError" || window.ReelsCanvasRenderer) throw error;
             console.warn("字幕预览渲染失败，回退 ASS", error);
           }
           $("revealExport").style.display = "none";
@@ -1255,7 +1277,21 @@ function persistedMediaItem(item, preserveWaveform = false) {
           const config = buildProjectExportConfig({width,height,fps,bitrate,output,format,exportDuration,exportSpeed,
             exportSourcePath,noMainVideoSource,mainAudioPath,mainAudioFxPreRendered,captionRasters,captionRasterDirectory,resolvedPath,
             controls:{exportCodec:$('exportCodec').value,exportColorSpace:$('exportColorSpace').value,exportQuality:$('exportQuality').value,exportRf:$('exportRf').value,encoderDevice:selectedExportDevice()}});
+          exportRequestId='export-'+(globalThis.crypto?.randomUUID?.()||Date.now()+'-'+Math.random());
+          if(liveSource)config.liveCaption={width:liveSource.width,height:liveSource.height,fps};
+          config.requestId=exportRequestId;
           const { jobId } = await nativeCall("startExport", config);
+          if(!jobId)throw Error('导出服务没有返回任务编号');
+          startedExportJobId=jobId;
+          const captionController=new AbortController();
+          if(liveSource) {
+            const producer=sendLiveCaptionFrames(jobId,liveSource,fps,exportDuration,captionController.signal);
+            producer.catch(async error=>{
+              if (captionController.signal.aborted) return;
+              console.error("实时字幕帧传输失败",error);
+              await nativeCall("cancelExport",jobId).catch(()=>{});
+            });
+          }
           const exportingProjectId = state.exportPreparingProjectId || state.projectId || "";
           state.exportPreparing = false;
           state.exportPreparingProjectId = "";
@@ -1286,6 +1322,7 @@ function persistedMediaItem(item, preserveWaveform = false) {
           while (true) {
             await new Promise((r) => setTimeout(r, 200));
             const s = await nativeCall("exportStatus", jobId);
+            if (["failed","completed","cancelled"].includes(s.state)) captionController.abort();
             const elapsed = Math.max(0, Number(s.elapsed || 0));
             const clock = `${Math.floor(elapsed / 60)}:${String(Math.floor(elapsed % 60)).padStart(2, "0")}`;
             $("exportBar").style.width = `${Math.max(2, (s.progress || 0) * 100)}%`;
@@ -1341,8 +1378,13 @@ function persistedMediaItem(item, preserveWaveform = false) {
         } catch (e) {
           chooseButton.disabled = false;
           chooseButton.textContent = originalChooseText;
-          if (background && reservedAutoExportPath) {
+          if(exportRequestId && !startedExportJobId)try{await nativeCall('cancelExport',exportRequestId);}catch{}
+          if (reservedAutoExportPath && !startedExportJobId) {
             try { await nativeCall("releaseAutoExportPath", reservedAutoExportPath); } catch {}
+          }
+          if (!background && state.exportJobId) {
+            monitorOpenProjectBackgroundExport({jobId:state.exportJobId,projectId:state.exportProjectId,
+              projectName:state.projectName||'未命名工程',outputPath:reservedAutoExportPath,state:'reconnecting',progress:0});
           }
           if (!background) {
             state.exportJobId = "";

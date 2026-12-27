@@ -2,6 +2,7 @@
           <nav class="tabs">
             <button class="tab active" data-inspect="basic">属性</button
             ><button class="tab" data-inspect="color">调色</button
+            ><button class="tab" data-inspect="beauty">修复</button
             ><button class="tab" data-inspect="audio">音频</button>
           </nav>
           <div class="inspectbody">
@@ -200,6 +201,26 @@
                     <label class="switch"><span>朗读高亮</span><input id="highlightEnabled" type="checkbox" checked /></label>
                   </div>
                   <div class="field">
+                    <label><span class="small">字幕动态效果</span>
+                      <select class="input" id="captionVideoKitAnimation">
+                        <option value="none">静态</option>
+                        <option value="fade">淡入</option>
+                        <option value="pop">弹出</option>
+                        <option value="typewriter">打字机</option>
+                        <option value="underline_sweep">划线显现</option>
+                        <option value="line_focus">行聚焦</option>
+                        <option value="scatter_pop">散开弹出</option>
+                        <option value="word_random_position">逐词随机入场</option>
+                        <option value="kinetic_glow_stack">辉光堆叠</option>
+                        <option value="three_word_focus_stack">三词焦点</option>
+                        <option value="rolling_rainbow_karaoke">彩虹逐词滚动</option>
+                        <option value="rolling_quill_karaoke">手写逐词显现</option>
+                        <option value="rolling_word_escalator">逐词滚动阶梯</option>
+                        <option value="free_scatter_orbit">自由散开环绕</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="field">
                     <label><span class="small">字幕滚动</span>
                       <select class="input" id="captionMotion">
                         <option value="none">关闭</option>
@@ -373,15 +394,24 @@
                 </div>
               </details>
             </div>
-            <div class="sidepage" id="inspect-beauty" hidden aria-hidden="true">
+            <div class="sidepage" id="inspect-beauty">
               <div class="inspectsection">
                 <div class="grade-panel-head"><div><h3>人像修复</h3><span>PORTRAIT RETOUCH</span></div><div class="grade-node beauty"><i>01</i><b>自然</b></div></div>
-                <p class="small">一键磨皮、美白、淡化痘痘与色斑；保留皮肤纹理，并跟随视频画面。</p>
-                <button class="btn primary grow" id="blemishOneClick" type="button" style="width:100%;min-height:42px;margin:8px 0">一键人像修图</button>
-                <div class="field">
-                  <div class="fieldhead"><span>修图强度</span><output id="blemishStrengthOut">72%</output></div>
-                  <input class="range" id="blemishStrength" type="range" min="20" max="100" step="1" value="72">
+                <p class="small">所选片段一键磨皮、去瑕疵和画质修复；自然处理，不自动美白。</p>
+                <button class="btn primary grow" id="blemishOneClick" type="button" style="width:100%;min-height:42px;margin:8px 0">一键自然优化</button>
+                <div class="row" style="flex-wrap:wrap;gap:10px">
+                  <label><input id="portraitSmoothing" type="checkbox" checked> 美颜磨皮</label>
+                  <label><input id="portraitBlemish" type="checkbox" checked> 瑕疵去除</label>
+                  <label><input id="portraitQuality" type="checkbox" checked> 画质修复</label>
                 </div>
+                <div class="row"><button id="portraitPreview" class="btn" type="button">预览 3 秒</button><button id="portraitApply" class="btn" type="button">处理所选片段</button><button id="portraitRepairCancel" class="btn" type="button" hidden>取消处理</button></div>
+                <p id="portraitRepairStatus" class="small" role="status">选中视频片段后，可直接点击一键自然优化。</p>
+                <div class="field"><div class="fieldhead"><span>美颜磨皮强度</span><output id="portraitSmoothingStrengthOut">40%</output></div><input class="range" id="portraitSmoothingStrength" type="range" min="0" max="100" step="1" value="40"></div>
+                <div class="field">
+                  <div class="fieldhead"><span>瑕疵去除强度</span><output id="blemishStrengthOut">40%</output></div>
+                  <input class="range" id="blemishStrength" type="range" min="0" max="100" step="1" value="40">
+                </div>
+                <div class="field"><div class="fieldhead"><span>画质修复强度</span><output id="portraitQualityStrengthOut">40%</output></div><input class="range" id="portraitQualityStrength" type="range" min="0" max="100" step="1" value="40"></div>
                 <div class="row field">
                   <button class="btn grow" id="resetBeauty" type="button">重置</button>
                   <button class="btn grow" id="toggleBeauty" type="button">对比原片</button>

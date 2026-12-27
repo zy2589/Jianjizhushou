@@ -20,9 +20,13 @@ const underHundred = '(?:' + tens.join('|') + ')(?:[ \\t-]+(?:' + unit + '))?|(?
 const number = '(?:\\d+|(?:' + unit + ')[ \\t]+hundred(?:[ \\t]+(?:and[ \\t]+)?(?:' + underHundred + '))?|(?:' + underHundred + '))(?![a-z\\d])';
 const phrase = number + '(?:[ \\t]+' + number + ')?';
 const names = [...books.keys()].sort((a,b) => b.length-a.length).join('|');
-const reference = new RegExp('\\b(' + names + ')[ \\t]+(?:chapter[ \\t]+)?(' + phrase + ')(?:[ \\t]*(?::|verse[s]?)[ \\t]*(' + number + '))?(?:[ \\t]*(?<rangeConnector>through|to|and|[–—-])[ \\t]*(' + number + '))?', 'gi');
+const spokenNumber = '(?:' + number + '|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|thirtieth|fortieth|fiftieth|sixtieth|seventieth|eightieth|ninetieth)';
+const spokenPhrase = spokenNumber + '(?:[ \\t]+' + spokenNumber + ')?';
+const reference = new RegExp('\\b(' + names + ')[ \\t]+(?:chapter[ \\t]+)?(' + spokenPhrase + ')(?:[ \\t]*(?::|verse[s]?)[ \\t]*(' + spokenPhrase + '))?(?:[ \\t]*(?<rangeConnector>through|to|and|[–—-])[ \\t]*(' + spokenPhrase + '))?', 'gi');
 function integer(text) {
   const words = text.toLowerCase().trim().split(/[\s-]+/);
+  const ordinals = new Map(Object.entries({first:1,second:2,third:3,fourth:4,fifth:5,sixth:6,seventh:7,eighth:8,ninth:9,tenth:10,eleventh:11,twelfth:12,thirteenth:13,fourteenth:14,fifteenth:15,sixteenth:16,seventeenth:17,eighteenth:18,nineteenth:19,twentieth:20,thirtieth:30,fortieth:40,fiftieth:50,sixtieth:60,seventieth:70,eightieth:80,ninetieth:90}));
+  if(words.length===1&&ordinals.has(words[0]))return ordinals.get(words[0]);
   if (words.length === 1 && /^\d+$/.test(words[0])) return Number(words[0]);
   let total = 0;
   if (words.length >= 2 && values.get(words[0]) >= 1 && values.get(words[0]) <= 9 && words[1] === 'hundred') {

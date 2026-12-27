@@ -39,7 +39,7 @@ export async function ensurePreviewProxy(input,info,{signal,force=false}={}) {
   const common=['-y','-nostdin','-v','error','-threads','2','-i',input,'-map','0:v:0','-map','0:a:0?',
    '-fps_mode','passthrough','-enc_time_base','demux','-vf',"scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",'-g','12','-bf','0','-pix_fmt','yuv420p','-c:a','aac','-b:a','128k','-movflags','+faststart','-map_metadata','-1'];
   try{
-   const encoders=process.platform==='darwin'?[['-c:v','h264_videotoolbox','-b:v','3500k','-allow_sw','0'],['-c:v','libx264','-preset','veryfast','-crf','23','-threads','2']]:[['-c:v','libx264','-preset','veryfast','-crf','23','-threads','2']];
+   const encoders=[['-c:v','h264_videotoolbox','-b:v','3500k','-allow_sw','0'],['-c:v','libx264','-preset','veryfast','-crf','23','-threads','2']];
    let failure;
    for(const encoder of encoders){
     try{await run(mediaBinary('ffmpeg'),[...common,...encoder,temporary],{lowPriority:true,signal});failure=null;break;}

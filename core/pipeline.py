@@ -50,11 +50,9 @@ def safe_component(value: str) -> str:
 
 
 def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    candidates = (
-        [Path("C:/Windows/Fonts/msyhbd.ttc"), Path("C:/Windows/Fonts/arialbd.ttf")]
-        if bold
-        else [Path("C:/Windows/Fonts/msyh.ttc"), Path("C:/Windows/Fonts/arial.ttf")]
-    )
+    candidates = [Path('/System/Library/Fonts/PingFang.ttc'),
+                  Path('/System/Library/Fonts/STHeiti Medium.ttc'),
+                  Path('/System/Library/Fonts/Supplemental/Arial Bold.ttf' if bold else '/System/Library/Fonts/Supplemental/Arial.ttf')]
     for candidate in candidates:
         if candidate.is_file():
             try:

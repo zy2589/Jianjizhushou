@@ -18,6 +18,7 @@
       }
       let lastMediaActivity=false;
       window.__clipAssistantNativeVisibility=visible=>{
+        if(visible && !state.editorActive)void window.__refreshProjectHome?.();
         if(!visible){pauseForSourceReplacement('');void window.native.mediaActivity({playing:false}).catch(()=>{});lastMediaActivity=false;}
       };
       $('previewQuality')?.addEventListener('click',async()=>{

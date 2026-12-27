@@ -63,7 +63,7 @@ export function supportRoot() {
 
 function usableBinary(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return "";
-  if (isWindows) return filePath;
+  ;
   try {
     fs.accessSync(filePath, fs.constants.X_OK);
     return filePath;
@@ -92,9 +92,7 @@ export function mediaBinary(name) {
     if (found) return found;
   }
   throw new Error(
-    isWindows
-      ? `缺少视频处理组件：${name}。请安装 FFmpeg 并加入 PATH，或把它放到媒体目录。`
-      : `缺少视频处理组件：${name}`,
+    `缺少视频处理组件：${name}`,
   );
 }
 
@@ -194,7 +192,7 @@ export function resetExportHardwareProbe() {
 
 export function detectExportHardware() {
   if (hardwareProbe) return hardwareProbe;
-  if (isDarwin) {
+  {
     hardwareProbe = {
       vendor: "apple",
       h264: "h264_videotoolbox",
@@ -205,61 +203,7 @@ export function detectExportHardware() {
     };
     return hardwareProbe;
   }
-  const encoders = availableEncoders();
-  const hwaccels = availableHwaccels();
-  if (
-    encoders.has("h264_nvenc") &&
-    (probeVideoEncoder("h264_nvenc", ["-preset", "p5", "-pix_fmt", "yuv420p"]) ||
-      probeVideoEncoder("h264_nvenc", ["-preset", "medium", "-pix_fmt", "yuv420p"]))
-  ) {
-    hardwareProbe = {
-      vendor: "nvidia",
-      h264: "h264_nvenc",
-      hevc: encoders.has("hevc_nvenc") ? "hevc_nvenc" : "libx265",
-      decode: hwaccels.has("cuda") ? "cuda" : hwaccels.has("d3d11va") ? "d3d11va" : "",
-      nvencPreset: "p4",
-      label: "NVIDIA 显卡加速",
-    };
-    return hardwareProbe;
-  }
-  if (
-    encoders.has("h264_qsv") &&
-    (probeVideoEncoder("h264_qsv", ["-preset", "medium", "-pix_fmt", "nv12"]) ||
-      probeVideoEncoder("h264_qsv", ["-pix_fmt", "nv12"]))
-  ) {
-    hardwareProbe = {
-      vendor: "intel",
-      h264: "h264_qsv",
-      hevc: encoders.has("hevc_qsv") ? "hevc_qsv" : "libx265",
-      decode: hwaccels.has("qsv") ? "qsv" : hwaccels.has("d3d11va") ? "d3d11va" : "",
-      nvencPreset: "",
-      label: "Intel 核显加速",
-    };
-    return hardwareProbe;
-  }
-  if (
-    encoders.has("h264_amf") &&
-    probeVideoEncoder("h264_amf", ["-quality", "speed", "-pix_fmt", "yuv420p"])
-  ) {
-    hardwareProbe = {
-      vendor: "amd",
-      h264: "h264_amf",
-      hevc: encoders.has("hevc_amf") ? "hevc_amf" : "libx265",
-      decode: hwaccels.has("d3d11va") ? "d3d11va" : "",
-      nvencPreset: "",
-      label: "AMD 显卡加速",
-    };
-    return hardwareProbe;
-  }
-  hardwareProbe = {
-    vendor: "software",
-    h264: "libx264",
-    hevc: "libx265",
-    decode: hwaccels.has("d3d11va") ? "d3d11va" : "",
-    nvencPreset: "",
-    label: "软件编码",
-  };
-  return hardwareProbe;
+  
 }
 
 export function normalizeExportDevice(value) {
@@ -273,7 +217,7 @@ export function preferredVideoEncoder(useHevc, options = {}) {
   const preferred = useHevc ? hardware.hevc : hardware.h264;
   // Use NVENC CQ for RF exports when NVIDIA is available, otherwise retain
   // software CRF on CPU. This keeps RF compressed while honoring GPU choice.
-  if (options.qualityMode === "rf" && !/nvenc$/.test(preferred))
+  if (options.qualityMode === "rf" && !/nvenc$/.test(preferred) && options.forceHardware !== true)
     return useHevc ? "libx265" : "libx264";
   return preferred;
 }
@@ -309,22 +253,8 @@ export function isHardwareEncoder(encoder = "") {
 }
 
 export function listBusyGpuApps() {
-  if (!isWindows) return [];
-  try {
-    const result = spawnSync("tasklist", ["/FO", "CSV", "/NH"], {
-      encoding: "utf8",
-      timeout: 4000,
-      windowsHide: true,
-    });
-    const text = `${result.stdout || ""}`.toLowerCase();
-    const found = [];
-    for (const [exe, label] of BUSY_GPU_PROCESS_LABELS) {
-      if (text.includes(exe) && !found.includes(label)) found.push(label);
-    }
-    return found;
-  } catch {
-    return [];
-  }
+  return [];
+  
 }
 
 export function shouldSkipHardwareForBusyGpu(encoder, busyApps = []) {
@@ -355,17 +285,7 @@ export function forceKillProcess(child) {
   }
   const pid = Number(child.pid || 0);
   if (!pid) return;
-  if (process.platform === "win32") {
-    try {
-      spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
-        windowsHide: true,
-        timeout: 4000,
-      });
-    } catch {
-      /* process already gone */
-    }
-    return;
-  }
+  ;
   try {
     child.kill("SIGKILL");
   } catch {
@@ -421,6 +341,15 @@ export function videoEncodeArgs(encoder, options = {}) {
       if (encoder === "hevc_nvenc") args.push("-tag:v", "hvc1");
       return args;
     }
+    if (encoder === "h264_videotoolbox" || encoder === "hevc_videotoolbox") {
+      // VideoToolbox has no RF control. Preserve the user's bitrate ceiling and
+      // stay on Apple's hardware encoder for requested batch exports.
+      const args = ["-c:v", encoder, "-b:v", formatMbps(rfMbps), ...vbvCap];
+      if (options.realtime !== false) args.push("-realtime", "true");
+      if (encoder === "h264_videotoolbox") args.push("-profile:v", "high");
+      else args.push("-profile:v", options.hdr ? "main10" : "main", "-tag:v", "hvc1");
+      return args;
+    }
     throw new Error("固定 RF 画质当前仅支持 NVIDIA NVENC 或 CPU 软件编码");
   }
   if (options.qualityMode === "lossless") {
@@ -445,10 +374,14 @@ export function videoEncodeArgs(encoder, options = {}) {
     "-g",
     String(Math.max(24, Math.round(fps * 2))),
   ];
-  if (encoder === "h264_videotoolbox")
-    args.push("-profile:v", "high", "-realtime", "true");
-  if (encoder === "hevc_videotoolbox")
-    args.push("-profile:v", hdr ? "main10" : "main", "-tag:v", "hvc1", "-realtime", "true");
+  if (encoder === "h264_videotoolbox") {
+    args.push("-profile:v", "high");
+    if (options.realtime !== false) args.push("-realtime", "true");
+  }
+  if (encoder === "hevc_videotoolbox") {
+    args.push("-profile:v", hdr ? "main10" : "main", "-tag:v", "hvc1");
+    if (options.realtime !== false) args.push("-realtime", "true");
+  }
   if (encoder === "h264_nvenc" || encoder === "hevc_nvenc") {
     // Prefer NVENC throughput for the default balanced export. Lookahead adds
     // latency and GPU work while providing little benefit at the recommended
@@ -633,6 +566,9 @@ function parsedMediaInfo(inputPath, data) {
     frameRate: Number.isFinite(frameRate) ? frameRate : 0,
     frameRateNumerator,
     frameRateDenominator,
+    averageFrameRate: parseAspect(video.avg_frame_rate, NaN),
+    videoStartTime: Number(video.start_time),
+    videoDuration: Number(video.duration),
   };
 }
 
@@ -645,6 +581,32 @@ export function probeMedia(inputPath) {
   if (result.status !== 0)
     throw new Error(result.stderr || "无法读取素材信息。");
   return parsedMediaInfo(inputPath, JSON.parse(result.stdout));
+}
+
+// A matching nominal and average rate is not enough for frame-index cuts.
+export function sourceHasAlignedFrames(inputPath, fps, throughFrame) {
+  if (!Number.isSafeInteger(throughFrame) || throughFrame <= 0 || throughFrame > 100000) return false;
+  const result = spawnSync(mediaBinary("ffprobe"), [
+    "-v", "error", "-select_streams", "v:0",
+    "-read_intervals", `%+${(throughFrame + 2) / fps}`,
+    "-show_entries", "packet=pts_time", "-of", "json", inputPath,
+  ], { encoding: "utf8", timeout: 2500, maxBuffer: 8 * 1024 * 1024 });
+  if (result.status !== 0) return false;
+  try {
+    const seen = new Set();
+    for (const packet of JSON.parse(result.stdout).packets || []) {
+      const position = Number(packet.pts_time) * fps;
+      const frame = Math.round(position);
+      if (!Number.isFinite(position) || Math.abs(position - frame) > 0.001 || frame < 0 || seen.has(frame)) return false;
+      seen.add(frame);
+    }
+    for (let frame = 0; frame < throughFrame; frame++) {
+      if (!seen.has(frame)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function probeMediaAsync(inputPath, options = {}) {
@@ -917,8 +879,15 @@ export function captionRastersUseMovieFilter(config = {}) {
 export function collectExportExtraInputs(config = {}) {
   const viaMovie = captionRastersUseMovieFilter(config);
   const extraInputs = [];
+  if (config.sharedExternalAudio) extraInputs.push("-i", config.inputPath);
   for (const video of config.videoLayers || []) extraInputs.push("-i", video.path);
   for (const image of config.images || []) {
+    if (image?._clipAssistantLiveCaption) {
+      const {width,height,fps}=config.liveCaption;
+      extraInputs.push("-f","rawvideo","-pixel_format","rgba","-video_size",width+"x"+height,"-framerate",String(fps),"-i","pipe:3");
+      continue;
+    }
+    if (image?._clipAssistantCaptionMovie) { extraInputs.push("-i", image.path); continue; }
     if (image?._clipAssistantCaptionConcat) {
       extraInputs.push("-f", "concat", "-safe", "0", "-i", image.path);
       continue;
@@ -928,7 +897,8 @@ export function collectExportExtraInputs(config = {}) {
     // Animated images are promoted back to the output FPS after scaling below.
     extraInputs.push("-framerate", "1", "-loop", "1", "-i", image.path);
   }
-  for (const audio of config.audioAssets || []) extraInputs.push("-i", audio.path);
+  if (!config.sharedExternalAudio)
+    for (const audio of config.audioAssets || []) extraInputs.push("-i", audio.path);
   return { extraInputs, captionRastersViaMovie: viaMovie };
 }
 
@@ -996,10 +966,14 @@ export function composeCaptionRasterConcat(config = {}, info = {}) {
   const directory = config.captionRasterDirectory
     || path.join(supportRoot(), "temp", `caption-concat-${crypto.randomUUID()}`);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const first = rasters[0];
+  const captionBand = first._clipAssistantCaptionBand && rasters.every(image =>
+    image._clipAssistantCaptionBand && !image.compoundId && image.x === first.x && image.y === first.y &&
+    image.sourceWidth === first.sourceWidth && image.sourceHeight === first.sourceHeight);
   const emptyPath = path.join(directory, "empty.png");
-  if (!writeTransparentPng(emptyPath, width, height)) return "";
+  if (!writeTransparentPng(emptyPath, captionBand ? first.sourceWidth : width, captionBand ? first.sourceHeight : height)) return "";
   const files = rasters.map((image, index) => {
-    if (image.fullFrame || (Number(image.sourceWidth) === width && Number(image.sourceHeight) === height))
+    if (captionBand || image.fullFrame || (Number(image.sourceWidth) === width && Number(image.sourceHeight) === height))
       return image.path;
     return padRasterToFrame(image, path.join(directory, `full-${index}.png`), width, height) || image.path;
   });
@@ -1033,10 +1007,10 @@ export function composeCaptionRasterConcat(config = {}, info = {}) {
       path: listPath,
       start: 0,
       end: duration,
-      x: 0,
-      y: 0,
+      x: captionBand ? first.x : 0,
+      y: captionBand ? first.y : 0,
       pixelExact: true,
-      fullFrame: true,
+      fullFrame: !captionBand,
       _clipAssistantCaptionRaster: true,
       _clipAssistantCaptionConcat: true,
       trackId: "caption",
@@ -1054,8 +1028,19 @@ export function shouldWriteFilterComplexScript(args = [], options = {}) {
   if (length >= limit) return true;
   if (graph.length >= 8000) return true;
   if (options.force) return true;
-  if (process.platform === "win32" && Number(options.rasterCount || 0) >= 12) return true;
+  ;
   return false;
+}
+
+const filterScriptOptions = new Map();
+
+function filterScriptOption(binary) {
+  if (!filterScriptOptions.has(binary)) {
+    const probe = spawnSync(binary, ["-version"], { encoding: "utf8", timeout: 3000, windowsHide: true });
+    const major = /ffmpeg version (?:n)?(\d+)/i.exec(probe.stdout || "")?.[1];
+    filterScriptOptions.set(binary, major && Number(major) <= 6 ? "-filter_complex_script" : "-/filter_complex");
+  }
+  return filterScriptOptions.get(binary);
 }
 
 export function compactFfmpegFilterArgs(args = [], options = {}) {
@@ -1069,7 +1054,7 @@ export function compactFfmpegFilterArgs(args = [], options = {}) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const scriptPath = path.join(directory, `export-filter-${crypto.randomUUID()}.ffscript`);
   fs.writeFileSync(scriptPath, list[index + 1], "utf8");
-  list.splice(index, 2, "-/filter_complex", scriptPath);
+  list.splice(index, 2, filterScriptOption(options.binary || "ffmpeg"), scriptPath);
   return { args: list, scriptPath };
 }
 

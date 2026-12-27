@@ -491,6 +491,7 @@ function filterSpeechLanguageList(query, languages) {
             if (s.state === "completed") {
               assertAutoCaptionContext(matchContext);
               snapshot();
+              state.captionStyle = { ...state.captionStyle, fontSize: 75 };
               state.recognizedText = s.result.transcript || ""; state.recognizedTextCleared = false;
               const targetTrack=state.autoTranscript?.trackId || "caption";
               const targetCaptions=state.captions.filter(c=>(c.trackId || "caption")===targetTrack);

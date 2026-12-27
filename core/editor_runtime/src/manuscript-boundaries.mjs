@@ -19,11 +19,16 @@ export function mergeManuscriptFragments(words = [], script = '', {normalize = l
       if(!target||!/[\p{L}]/u.test(joined)||phrases.has(keys.join(' ')))continue;
       // Existing review decisions survive reflow. Keep those token records,
       // rather than discarding separate issue IDs while combining text.
-      if(span.some(w=>w.issueId||w.userKept||w.reviewDismissed||w.matchType==='edited'))continue;
-      match={n,span,target};break;
+      match={n,span,target,preserve:span.some(w=>w.issueId||w.userKept||w.reviewDismissed||w.matchType==='edited')};break;
     }
     if(!match){output.push({...words[i]});continue;}
     const {n,span,target}=match,first=span[0],last=span.at(-1);
+    if(match.preserve){
+      const id=`word:${i}:${first.sourceStart??first.start}:${target}`;
+      output.push(...span.map((word,index)=>({...word,captionUnitId:id,captionUnitKind:'word',
+        manuscriptWord:target,keepWithPrevious:index>0||!!word.keepWithPrevious})));
+      i+=n-1;continue;
+    }
     const prefix=String(first.display).match(/^[^\p{L}\p{M}\p{N}]*/u)?.[0]||'';
     const suffix=String(last.display).match(/[^\p{L}\p{M}\p{N}]*$/u)?.[0]||'';
     const display=preserveDisplay?span.map(w=>w.display).join(" "):prefix+target+suffix;

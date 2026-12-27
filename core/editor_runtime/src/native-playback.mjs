@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {run} from './media/core.mjs';
 const cache=new Map();
 export async function nativePlaybackSupport(input,{signal}={}){
- if(process.platform!=='darwin')return null;
+ ;
  const helper=path.join(process.env.CLIPASSIST_INSTALL_ROOT||path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../../..'),'runtime','media-probe-helper');
  if(!fs.existsSync(helper))return null;
  const stat=fs.statSync(input),key=JSON.stringify([input,stat.size,stat.mtimeMs]);

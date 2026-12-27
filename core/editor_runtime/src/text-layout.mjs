@@ -1,4 +1,4 @@
-export const CLIPASSIST_TEXT_LAYOUT_VERSION = 2;
+export const CLIPASSIST_TEXT_LAYOUT_VERSION = 4;
 
 // Preview CSS: words are joined with a space and each .word has margin-right: 0.24em.
 export const CAPTION_WORD_SPACE_EM = 0.28;
@@ -133,7 +133,7 @@ const ENGLISH_CHINESE_SCRIPTURE_BOOK_PATTERN =
 
 // Explicit book names protect display boundaries without translating the text.
 const FRENCH_SCRIPTURE_BOOKS = /^(?:(?:[123]\s*)?(?:Samuel|Rois|Chroniques|Corinthiens|Thessaloniciens|Timothée|Pierre|Jean)|Genèse|Exode|Lévitique|Nombres|Deutéronome|Josué|Juges|Ruth|Esdras|Néhémie|Esther|Job|Psaumes?|Proverbes|Ecclésiaste|Cantique(?:\s+des\s+Cantiques)?|Ésaïe|Jérémie|Lamentations|Ézéchiel|Daniel|Osée|Joël|Amos|Abdias|Jonas|Michée|Nahum|Habacuc|Sophonie|Aggée|Zacharie|Malachie|Matthieu|Marc|Luc|Actes|Romains|Galates|Éphésiens|Philippiens|Colossiens|Tite|Philémon|Hébreux|Jacques|Jude|Apocalypse)$/iu;
-const HAITIAN_SCRIPTURE_BOOKS = /^(?:(?:[123]\s*)?(?:Jan|Korentyen|Pyè|Timote|Tesalonisyen)(?:\s+Yo)?|Sòm(?:\s+Yo)?|Matye|Mak|Lik|Travay|Women|Wòm|Galat|Efezyen|Filipyen|Kolosyen|Tit|Filemon|Ebre|Jak|Jid|Revelasyon|Jenèz|Egzòd|Levitik|Nonb|Detewonòm|Jozye|Jij|Rit|Jòb|Pwovèb|Eklezyas|Ezayi|Jeremi|Ezekyèl|Danyèl|Oze|Jowèl|Amòs|Jonas|Miche|Nahoum|Abakouk|Sofoni|Aje|Zakari|Malachi)$/iu;
+const HAITIAN_SCRIPTURE_BOOKS = /^(?:(?:[123]\s*)?(?:Jan|Korentyen|Pyè|Timote|Tesalonisyen)(?:\s+Yo)?|Sòm(?:\s+Yo)?|Matye|Mak|Lik|Travay|Women|Wòm|Galat|Efezyen|Filipyen|Filipyè|Kolosyen|Tit|Filemon|Ebre|Jak|Jid|Revelasyon|Jenèz|Egzòd|Levitik|Nonb|Detewonòm|Jozye|Jij|Rit|Jòb|Pwovèb|Eklezyas|Ezayi|Jeremi|Ezekyèl|Danyèl|Oze|Jowèl|Amòs|Jonas|Miche|Nahoum|Abakouk|Sofoni|Aje|Zakari|Malachi)$/iu;
 export const SCRIPTURE_BOOK_PATTERN = new RegExp(`(?:${ENGLISH_CHINESE_SCRIPTURE_BOOK_PATTERN.source}|${FRENCH_SCRIPTURE_BOOKS.source}|${HAITIAN_SCRIPTURE_BOOKS.source})`, 'iu');
 
 export const CHAPTER_VERSE_PATTERN = /^\d+:\d+(?:[–—-]\d+)?$/;
@@ -208,17 +208,71 @@ export function stripTrailingCaptionPunctuation(text) {
 // Find explicit citation spans before wrapping. A citation remains one unit even
 // when its book name arrived as several timed recognition tokens.
 export function scriptureBoundary(items, boundary) {
+  const left=items[boundary-1]?.word||items[boundary-1],right=items[boundary]?.word||items[boundary];
+  if(left?.captionUnitKind==='scripture'&&left.captionUnitId&&left.captionUnitId===right?.captionUnitId)return true;
   const display = item => String(typeof item === 'string' ? item : item?.display || '').trim();
   for (let from=Math.max(0,boundary-12);from<boundary;from++) {
     for (let to=boundary;to<Math.min(items.length,from+16);to++) {
       const text=items.slice(from,to+1).map(display).join(' ').normalize('NFC')
         .replace(/(\d)\s*:\s*(\d)/g,'$1:$2').replace(/\s*([–—-])\s*(?=\d)/g,'$1')
-        .replace(/^[“"'(]+|[”"'),.;!?]+$/gu,'');
+        .replace(/^[“"'(]+|[”"'),.;!?:]+$/gu,'');
       const match=text.match(/^(.+?)\s+(\d+(?::\d+(?:[–—-]\d+)?)?)$/u);
       if(match && SCRIPTURE_BOOK_PATTERN.test(match[1].replace(/^First\s+/i,"1 ").replace(/^Second\s+/i,"2 ").replace(/^Third\s+/i,"3 ")))return true;
     }
   }
   return false;
+}
+
+export function markCaptionUnits(words=[],language='en') {
+  const output=words.map(word=>({...word}));
+  const boundaries=output.map((_,index)=>index>0&&scriptureBoundary(output,index));
+  for(let start=0;start<output.length;) {
+    if(!boundaries[start+1]&&!output[start].scriptureReference&&!output[start].scriptureCitation){start++;continue;}
+    let end=start+1;
+    while(end<output.length&&boundaries[end])end++;
+    const id=output[start].captionUnitId||`scripture:${output[start].scriptIndex??start}:${output[end-1].scriptIndex??end-1}`;
+    for(let i=start;i<end;i++)Object.assign(output[i],{captionUnitId:id,captionUnitKind:'scripture',
+      isolateCaptionUnit:true,scriptureUnit:true,scriptureReference:true,keepWithPrevious:i>start});
+    start=end;
+  }
+  const phrases=language==='fr'?['saint esprit','esprit saint','jésus christ','parole de dieu','étude biblique','livre de vie']:
+    language==='ht'?['jezi kris','pawòl bondye','etid biblik','liv lavi']:
+    language==='en'?['holy spirit','jesus christ','word of god','bible study','book of life']:[];
+  const key=value=>String(value||'').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu,'');
+  for(let start=0;start<output.length;start++)for(const phrase of phrases) {
+    const terms=phrase.split(' '),span=output.slice(start,start+terms.length);
+    if(span.length!==terms.length||span.some((word,i)=>word.captionUnitId||key(word.referenceExpected||word.expectedDisplay||word.display)!==terms[i]))continue;
+    const id=`phrase:${output[start].scriptIndex??start}:${output[start+terms.length-1].scriptIndex??start+terms.length-1}`;
+    span.forEach((word,i)=>Object.assign(word,{captionUnitId:id,captionUnitKind:'phrase',keepWithPrevious:i>0}));
+  }
+  return output;
+}
+
+export function attachReferenceCaptionUnits(operations=[]) {
+  let previousSpokenUnit='';
+  for(let index=0;index<operations.length;index++) {
+    const op=operations[index];if(!op.spoken)continue;
+    let reference=op.expected;
+    if(!reference?.captionUnitId) {
+      const before=operations.slice(0,index).reverse().find(item=>item.expected)?.expected;
+      const after=operations.slice(index+1).find(item=>item.expected)?.expected;
+      if(before?.captionUnitId&&before.captionUnitId===after?.captionUnitId)reference=before;
+    }
+    if(reference?.captionUnitId) {
+      const id=reference.captionUnitId;
+      Object.assign(op.spoken,{captionUnitId:id,captionUnitKind:reference.captionUnitKind,
+        isolateCaptionUnit:!!reference.isolateCaptionUnit,scriptureUnit:reference.captionUnitKind==='scripture',
+        scriptureReference:reference.captionUnitKind==='scripture',keepWithPrevious:previousSpokenUnit===id,
+        referenceScriptIndex:op.expected?.scriptIndex});
+      previousSpokenUnit=id;
+    } else previousSpokenUnit='';
+  }
+  return operations;
+}
+
+export function captionUnitBoundary(previous,current) {
+  return !!previous&&!!current&&!!(previous.isolateCaptionUnit||current.isolateCaptionUnit)&&
+    previous.captionUnitId!==current.captionUnitId;
 }
 
 export function cohesiveBreak(items, boundary, start) {
@@ -234,6 +288,8 @@ export function shouldCohesionStepBack(items, breakPoint, start) {
   if (scriptureBoundary(items,breakPoint)) return true;
   const curr = items[breakPoint];
   const prev = items[breakPoint - 1];
+  const a=prev?.word||prev,b=curr?.word||curr;
+  if(a?.captionUnitId&&a.captionUnitId===b?.captionUnitId)return true;
   const currDisp = typeof curr === "string" ? curr : (curr?.display || "");
   const prevDisp = typeof prev === "string" ? prev : (prev?.display || "");
 
@@ -291,27 +347,9 @@ export function packWordsIntoLines(words = [], style = {}, maxWidth = 860, scale
 }
 
 export function wrapCaptionWordList(words = [], style = {}, boxWidth = 860, lineMode = 2, scale = 1) {
-  const displays = (words || [])
-    .map((word) => (typeof word === "string" ? word : String(word?.display || "")).trim())
-    .filter(Boolean);
-  if (!displays.length) return [];
-  // The selected line count is a layout target, not permission for text to
-  // overflow the final line. Keep wrapping until every word fits its box.
-  const maxWidth = Math.max(80, Number(boxWidth || 860));
-  const fontSize = Math.max(10, Number(style?.fontSize || 54) * Math.max(0.2, Number(scale || 1)));
-  const lines = [];
-  let start = 0;
-  for (let index = 0; index < displays.length; index += 1) {
-    const candidate = estimatedLineWidth(displays.slice(start, index + 1), style, fontSize, scale);
-    if (index > start && candidate > maxWidth) {
-      const breakPoint = cohesiveBreak(displays, index, start);
-      if (breakPoint === null) continue;
-      lines.push(displays.slice(start, breakPoint));
-      start = breakPoint;
-    }
-  }
-  lines.push(displays.slice(start));
-  return lines;
+  if(normalizeCaptionLines(lineMode)===1)return [words.map(word=>typeof word==='string'?word:String(word.display||word.text||''))];
+  return packWordsIntoLines(words,style,Math.max(80,Number(boxWidth||860)),scale)
+    .map(line=>line.words.map(word=>typeof word==='string'?word:String(word.display||'')));
 }
 
 export function wrapWords(text, style, maxWidth, maxLines = 2, scale = 1) {
@@ -386,6 +424,7 @@ export function layoutCaptionPaint(input = {}) {
       );
       return display
         ? {
+            ...source,
             index,
             display,
             start: Number(source.start || 0),
@@ -420,8 +459,8 @@ export function layoutCaptionPaint(input = {}) {
   let gap = Number.isFinite(Number(input.gap))
     ? Math.max(0, Number(input.gap))
     : wordGap(style, fontSize);
-  // Keep the configured line count as a preferred layout only; never let the
-  // last line exceed the box. Extra lines are safer than clipped/overhanging text.
+  // Single-line mode is a hard display constraint. Cue regrouping handles
+  // width by creating successive captions instead of extra simultaneous rows.
   const backgroundEnabled = !!style.backgroundEnabled;
   const configuredPadding = backgroundEnabled
     ? Math.max(0, Number(style.backgroundWidth ?? style.padding ?? 14) * scale)
@@ -440,7 +479,7 @@ export function layoutCaptionPaint(input = {}) {
   const ranges = [];
   let start = 0;
   for (let index = 0; index < items.length; index += 1) {
-    if (index > start && lineWidthOf(start, index + 1) > maxWidth) {
+    if (normalizeCaptionLines(input.lineMode ?? style.captionLines ?? 2)!==1 && index > start && lineWidthOf(start, index + 1) > maxWidth) {
       const breakPoint = cohesiveBreak(items, index, start);
       if (breakPoint === null) continue;
       ranges.push([start, breakPoint]);
@@ -501,3 +540,155 @@ export function layoutCaptionPaint(input = {}) {
   };
 }
 
+
+// Use the edited wording for display and keep the recognition timings when its
+// tokens cover that wording. A recognition token boundary is not a line break.
+export function captionDisplaySegment(caption, timedWords, time, manuscript = "") {
+  const segments = captionDisplaySegments(caption, timedWords, manuscript);
+  return segments.findLast(segment => segment.start <= time + 0.00051) ?? segments[0];
+}
+
+export function captionDisplaySegments(caption, timedWords, manuscript = "") {
+  let text = String(caption.text || "").replace(/(\d)[ \t]*:[ \t]*(?=\d)/gu, "$1:");
+  // Restore an omitted number only when the manuscript contains one unique
+  // explicit citation matching the whole cue, including its lead-in.
+  const leadIn = text.match(/^\s*(?:but\s+)?(?:in|from)\s+(.+?)\s*$/iu);
+  if (manuscript && leadIn && SCRIPTURE_BOOK_PATTERN.test(leadIn[1])) {
+    const literal = text.trim().split(/\s+/u).map(word => word.replace(/[.*+?^$${}()|[\]\\]/g, "\\$&")).join("[ \t]+");
+    const citations = [...String(manuscript).matchAll(new RegExp(`\\b${literal}[ \\t]+(\\d+[ \\t]*:[ \\t]*\\d+(?:[–—-]\\d+)?)([,.:;]?)`, "giu"))];
+    if (citations.length === 1) {
+      const number = citations[0][1].replace(/\s+/gu, "") + citations[0][2];
+      const finalWord = timedWords.at(-1);
+      timedWords = [...timedWords, { display: number, start: finalWord?.start ?? caption.start, end: finalWord?.end ?? caption.end }];
+      text = `${text.trimEnd()} ${number}`;
+    }
+  }
+  const tokens = Array.from(text.matchAll(/\S+/gu));
+  const start = Number(caption.start || 0);
+  const end = Number(caption.end ?? start);
+  if (!tokens.length) return [{ text, edited_text: text, start, end, words: [] }];
+  const key = value => String(value || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}\p{M}]/gu, "");
+  const timingText = timedWords.map(word => key(word.display || word.text));
+  const matchesTiming = timingText.join("") === tokens.map(token => key(token[0])).join("");
+  let timingIndex = 0, timingOffset = 0, textOffset = 0;
+  const words = tokens.map((token, index) => {
+    const nextOffset = textOffset + key(token[0]).length;
+    while (matchesTiming && timingIndex < timingText.length - 1 &&
+      timingOffset + timingText[timingIndex].length <= textOffset) {
+      timingOffset += timingText[timingIndex++].length;
+    }
+    const first = timingIndex;
+    while (matchesTiming && timingIndex < timingText.length - 1 &&
+      timingOffset + timingText[timingIndex].length < nextOffset) {
+      timingOffset += timingText[timingIndex++].length;
+    }
+    textOffset = nextOffset;
+    const firstWord = matchesTiming ? timedWords[first] : timedWords.length === tokens.length ? timedWords[index] : null;
+    const lastWord = matchesTiming ? timedWords[timingIndex] : firstWord;
+    return {
+      word: token[0],
+      captionUnitId: firstWord?.captionUnitId,
+      captionUnitKind: firstWord?.captionUnitKind,
+      start: Number(firstWord?.start ?? start + (end - start) * index / tokens.length),
+      end: Number(lastWord?.end ?? start + (end - start) * (index + 1) / tokens.length),
+    };
+  });
+
+  const boundaries = [{ index: 0, time: start }];
+  let foundCitation = false;
+  for (let index = 1; index < tokens.length; index++) {
+    const verse = tokens[index][0].replace(/[”"'),.;:!?。]+$/gu, "");
+    if (!CHAPTER_VERSE_PATTERN.test(verse)) continue;
+    for (let from = Math.max(boundaries.at(-1).index, index - 5); from < index; from++) {
+      const book = text.slice(tokens[from].index, tokens[index].index).trim()
+        .replace(/^[“"'(]+/u, "").replace(/^First\s+/i, "1 ").replace(/^Second\s+/i, "2 ").replace(/^Third\s+/i, "3 ");
+      if (!SCRIPTURE_BOOK_PATTERN.test(book)) continue;
+      const leadInIndex = from > boundaries.at(-1).index && /^in$/iu.test(tokens[from - 1][0]) ? from - 1 : from;
+      if (leadInIndex > boundaries.at(-1).index) boundaries.push({ index: leadInIndex, time: words[leadInIndex].start });
+      boundaries.at(-1).isCitation = true;
+      foundCitation = true;
+      if (index + 1 < words.length) boundaries.push({ index: index + 1, time: words[index + 1].start });
+      break;
+    }
+  }
+  if (!foundCitation) return [{ text, edited_text: text, start, end, words }];
+  return boundaries.map((current, index) => {
+    const next = boundaries[index + 1];
+    const display = text.slice(tokens[current.index].index, next ? tokens[next.index].index : undefined).trim();
+    return {
+      text: display, edited_text: display, start: current.time, end: next?.time ?? end,
+      words: words.slice(current.index, next?.index), isCitation: current.isCitation === true,
+    };
+  });
+}
+
+export function captionManuscriptNames(manuscript) {
+  const names = new Set();
+  for (const match of String(manuscript || "").matchAll(/(?:\p{Lu}[\p{L}\p{M}’'-]*[ \t]+)+\p{Lu}[\p{L}\p{M}’'-]*/gu)) {
+    names.add(match[0].replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").toLowerCase());
+  }
+  return names;
+}
+
+export function paginateCaptionDisplay(segment, { maxLines, maxWidth, measure, language, names = new Set() }) {
+  const { words } = segment;
+  if (!words.length) return [{ ...segment, lines: [], fit: 1 }];
+  if (segment.isCitation) return [{ ...segment, lines: [segment.text], fit: Math.min(1, maxWidth / Math.max(1, measure(segment.text))) }];
+  const marked = markCaptionUnits(words.map(word => ({ ...word, display: word.word })), language);
+  const key = text => text.replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim().toLowerCase();
+  const groups = [];
+  for (let start = 0; start < words.length;) {
+    let end = start + 1;
+    while (marked[start].captionUnitId && marked[end]?.captionUnitId === marked[start].captionUnitId) end++;
+    for (let candidate = Math.min(words.length, start + 8); candidate > end; candidate--) {
+      if (names.has(key(words.slice(start, candidate).map(word => word.word).join(" ")))) {
+        end = candidate;
+        break;
+      }
+    }
+    groups.push({ start, end, text: words.slice(start, end).map(word => word.word).join(" ") });
+    start = end;
+  }
+  const pages = [];
+  let pos = 0;
+  while (pos < groups.length) {
+    const first = pos;
+    const lines = [];
+    let fit = 1;
+    while (lines.length < maxLines && pos < groups.length) {
+      const from = pos++;
+      let text = groups[from].text;
+      if (measure(text) > maxWidth) {
+        fit = Math.min(fit, maxWidth / measure(text));
+      } else {
+        let semanticBreak = -1;
+        while (pos < groups.length) {
+          if (/[,.!?;:，。！？；：][”"')]*$/u.test(text) || words[groups[pos].start].start - words[groups[pos - 1].end - 1].end > 0.16)
+            semanticBreak = pos;
+          const candidate = `${text} ${groups[pos].text}`;
+          if (measure(candidate) > maxWidth) break;
+          text = candidate;
+          pos++;
+        }
+        if (pos < groups.length && lines.length + 1 === maxLines && semanticBreak > from) {
+          const natural = groups.slice(from, semanticBreak).map(group => group.text).join(" ");
+          if (measure(natural) >= maxWidth * 0.48) {
+            text = natural;
+            pos = semanticBreak;
+          }
+        }
+      }
+      lines.push(text);
+    }
+    const from = groups[first].start;
+    const to = groups[pos - 1].end;
+    const text = lines.join("\n");
+    pages.push({
+      ...segment, text, edited_text: text, lines, fit,
+      words: words.slice(from, to),
+      start: from === 0 ? segment.start : Math.max(segment.start, words[from].start),
+      end: to === words.length ? segment.end : Math.min(segment.end, words[to].start),
+    });
+  }
+  return pages;
+}

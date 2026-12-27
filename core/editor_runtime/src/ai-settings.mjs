@@ -249,7 +249,7 @@ export function resolveCliFile(value = "") {
       return raw;
     }
     if (fs.existsSync(raw) && fs.statSync(raw).isDirectory()) {
-      for (const name of process.platform === "win32" ? ["agy.exe", "agy", "agy.cmd"] : ["agy"]) {
+      for (const name of ["agy"]) {
         const nested = path.join(raw, name);
         if (fs.existsSync(nested) && fs.statSync(nested).isFile()) return resolveCliFile(nested);
       }
@@ -265,9 +265,7 @@ function lookOnPath(name) {
   if (!wanted) return "";
   const pathEnv = String(process.env.PATH || "");
   const exts =
-    process.platform === "win32" && !path.extname(wanted)
-      ? [".exe", ".cmd", ".bat", ""]
-      : [""];
+    [""];
   for (const dir of pathEnv.split(path.delimiter)) {
     if (!dir) continue;
     for (const ext of exts) {
@@ -280,40 +278,16 @@ function lookOnPath(name) {
 }
 
 export function antigravityInstallHint() {
-  const win = process.platform === "win32";
-  const localAppData =
-    process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-  return {
-    command: win
-      ? "irm https://antigravity.google/cli/install.ps1 | iex"
-      : "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-    shell: win ? "PowerShell" : "终端",
-    docs: "https://antigravity.google/docs/cli/install",
-    binDir: win ? path.join(localAppData, "agy", "bin") : path.join(os.homedir(), ".local", "bin"),
-  };
+  return {command:'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+          shell:'终端',docs:'https://antigravity.google/docs/cli/install',
+          binDir:path.join(os.homedir(),'.local','bin')};
 }
 
 export function antigravitySearchPaths(explicit = "") {
-  if (process.platform !== "win32") return [explicit, process.env.ANTIGRAVITY_CLI, process.env.AGY_PATH,
+  return [explicit, process.env.ANTIGRAVITY_CLI, process.env.AGY_PATH,
     path.join(os.homedir(), ".local", "bin", "agy"), "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
     .filter(value => value && !/\.(exe|cmd|bat)$/i.test(value));
-  const localAppData =
-    process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-  return [
-    explicit,
-    process.env.ANTIGRAVITY_CLI,
-    process.env.AGY_PATH,
-    path.join(localAppData, "agy", "bin", "agy.exe"),
-    path.join(localAppData, "agy", "bin", "agy"),
-    path.join(localAppData, "antigravity", "bin", "agy.exe"),
-    path.join(localAppData, "Programs", "Antigravity", "agy.exe"),
-    path.join(os.homedir(), "AppData", "Local", "agy", "bin", "agy.exe"),
-    path.join(os.homedir(), "AppData", "Local", "antigravity", "bin", "agy.exe"),
-    path.join(os.homedir(), ".local", "bin", "agy.exe"),
-    path.join(os.homedir(), ".local", "bin", "agy"),
-    "/opt/homebrew/bin/agy",
-    "/usr/local/bin/agy",
-  ].filter(Boolean);
+  
 }
 
 export function findAntigravityCli(explicit = "") {
@@ -562,7 +536,7 @@ export function loadReviewSettings() {
   const storedModel = isSelectableModel(stored.model) ? normalizeModelId(stored.model) : "";
   const model = provider === "whisper-local" ? (/^whisper-/.test(storedModel)?storedModel:preferredWhisperReviewModel()) : provider === "apple-local" ? APPLE_MODEL_ID :
     provider === "antigravity"
-      ? (process.platform === 'darwin' ? storedModel || DEFAULTS.model : mapToAntigravityModel(storedModel || DEFAULTS.model))
+      ? (storedModel || DEFAULTS.model)
       : fromAntigravityModel(storedModel || DEFAULTS.model) || DEFAULTS.model;
   const antigravityPath = String(stored.antigravityPath || "").trim();
   const antigravityCli = findAntigravityCli(antigravityPath);
@@ -575,7 +549,7 @@ export function loadReviewSettings() {
     promptNatural: String(stored.promptNatural || ""),
     antigravityPath,
     antigravityBrowserProfile: String(stored.antigravityBrowserProfile || ''),
-    antigravityBrowserProfiles: process.platform === 'darwin' ? macGoogleBrowserProfiles() : [],
+    antigravityBrowserProfiles: macGoogleBrowserProfiles(),
     antigravityCli,
     appleLocalStatus: appleModelStatus(),
     antigravityReady: Boolean(antigravityCli),
@@ -620,7 +594,7 @@ export function saveReviewSettings(input = {}) {
   };
   if (next.provider === "whisper-local") next.model = /^whisper-/.test(next.model)?next.model:preferredWhisperReviewModel();
   else if (next.provider === "apple-local") next.model = APPLE_MODEL_ID;
-  else if (next.provider === "antigravity") next.model = process.platform === 'darwin' ? normalizeModelId(next.model) : mapToAntigravityModel(next.model);
+  else if (next.provider === "antigravity") next.model = normalizeModelId(next.model);
   else next.model = fromAntigravityModel(next.model) || next.model;
   fs.writeFileSync(settingsPath(), JSON.stringify(next, null, 2), { mode: 0o600, encoding: "utf8" });
   if (input.geminiKey !== undefined) {
@@ -910,7 +884,7 @@ export async function listReviewModels({ refresh = false } = {}) {
     const installed = listLocalWhisperModels();
     const cli = whisperCliPath();
     let executable = false;
-    try { fs.accessSync(cli, process.platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK); executable = true; } catch {}
+    try { fs.accessSync(cli, fs.constants.X_OK); executable = true; } catch {}
     const selected = installed.find(item => `whisper-${item.id}` === settings.model);
     const available = executable && Boolean(selected?.installed);
     const reason = !executable ? "缺少可执行的 Whisper 本机组件，请检查安装。" : !selected?.installed
@@ -952,11 +926,7 @@ export async function listReviewModels({ refresh = false } = {}) {
     let live = [];
     if (settings.provider === "antigravity") {
       if (!findAntigravityCli(settings.antigravityPath)) throw new Error("没有找到可执行的 agy，请安装或浏览选择正确路径。");
-      const listed = process.platform === 'darwin' ? {status:0,stdout:await macGoogleSubscription.models(),stderr:''} : await runAntigravityCli(["models"], {
-        timeoutMs: 45_000,
-        timeoutMessage:
-          "拉取模型超时。请点「登录」在可见终端完成 Gemini 套餐授权，然后再点「拉取最新」。",
-      });
+      const listed = {status:0,stdout:await macGoogleSubscription.models(),stderr:''};
       if (antigravityAuthFailed(listed.stderr + listed.stdout, listed.status))
         throw new Error("请先登录 agy，再拉取最新模型。");
       if (listed.status !== 0) throw new Error("agy 模型拉取失败，请检查网络并重试。");
@@ -1406,13 +1376,7 @@ export function buildAntigravityJudgePrompt(taskPath = "", responseSchema = null
 function killAgyProcess(child) {
   const pid = Number(child?.pid);
   if (!pid) return;
-  if (process.platform === "win32") {
-    spawn("taskkill.exe", ["/pid", String(pid), "/T", "/F"], {
-      windowsHide: true,
-      stdio: "ignore",
-    });
-    return;
-  }
+  ;
   try {
     child.kill("SIGKILL");
   } catch {
@@ -1521,7 +1485,7 @@ export async function checkAntigravityStatus() {
       antigravityHint: `还没安装 agy。点「安装 agy」会运行官方脚本：${settings.antigravityInstallCommand}`,
     };
   }
-  if (process.platform === 'darwin') {
+  {
     try {
       const auth=await macGoogleSubscription.status();
       return {...settings,antigravityCli:cli,antigravityReady:true,antigravityLoggedIn:auth.loggedIn,
@@ -1531,7 +1495,7 @@ export async function checkAntigravityStatus() {
     }
   }
   try {
-    if (process.platform === "darwin") {
+    {
       const auth = await runAntigravityCli(["login", "--status"], {timeoutMs: 12000});
       if (auth.status !== 0 && antigravityAuthFailed(auth.stdout + auth.stderr, auth.status)) {
         return {...settings, antigravityLoggedIn:false, antigravityState:"need-login",
@@ -1614,9 +1578,7 @@ export async function installAntigravityCli() {
   const existing = findAntigravityCli(loadReviewSettings().antigravityPath);
   if (existing) return checkAntigravityStatus();
   const command =
-    process.platform === "win32"
-      ? ["powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://antigravity.google/cli/install.ps1 | iex"]]
-      : ["/bin/bash", ["-o", "pipefail", "-c", "/usr/bin/curl -fsSL https://antigravity.google/cli/install.sh | /bin/bash"]];
+    ["/bin/bash", ["-o", "pipefail", "-c", "/usr/bin/curl -fsSL https://antigravity.google/cli/install.sh | /bin/bash"]];
   const result = await spawnAntigravity(command[0], command[1], { timeoutMs: 5 * 60 * 1000 });
   const found = findAntigravityCli();
   if (found) return checkAntigravityStatus();
@@ -1635,238 +1597,42 @@ export function openAntigravityLogin(input = {}) {
   if (typeof antigravityTestHooks.login === "function") {
     return antigravityTestHooks.login();
   }
-  if (process.platform === 'darwin') return macGoogleSubscription.startLogin({manual:input.manual===true,browserProfile:loadReviewSettings().antigravityBrowserProfile});
-  const mac = process.platform === "darwin";
-  const manual = mac && input.manual === true;
-  if (mac && antigravityLoginSession?.manual !== manual) stopAntigravityLoginChild();
-  if (antigravityLoginSession && !antigravityLoginSession.exited) {
-    return { opened: true, waitingForCode: true, alreadyOpen: true };
-  }
-  antigravityLoginLastStatus = null;
-  const cli = findAntigravityCli(loadReviewSettings().antigravityPath);
-  if (!cli) throw new Error("还没安装 Antigravity CLI。请先点「安装 agy」。");
-  const ptyPackagePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../vendor/node-pty");
-  const nodePty = require(ptyPackagePath);
-  const terminal = nodePty.spawn(cli, mac ? (manual ? ["login", "--no-browser"] : ["login"]) : [], {
-    name: "xterm-256color",
-    cols: 220,
-    rows: 48,
-    cwd: path.dirname(cli),
-    useConpty: process.platform === "win32" ? false : undefined,
-    env: { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" },
-  });
-  const session = {
-    terminal, manual,
-    exited: false,
-    oauthSelectionSent: false,
-    stage: "starting",
-    error: "",
-    outputTail: "",
-    startupTimer: null,
-  };
-  antigravityLoginSession = session;
-  terminal.onData((chunk) => {
-    if (session.exited) return;
-    session.outputTail = `${session.outputTail}${stripTerminalControl(chunk)}`.slice(-8192);
-    if (mac) {
-      if (session.oauthSelectionSent) return;
-      const link = session.outputTail.match(/https:\/\/accounts\.google\.com\/[^\s<>"']+/)?.[0];
-      if (manual && link && /(?:paste|enter|authorization|auth)\s+(?:the\s+)?(?:authorization\s+)?code/i.test(session.outputTail)) {
-        session.stage = "waiting-for-code";
-        session.oauthSelectionSent = true;
-        const browser = spawn("/usr/bin/open", [link], {stdio:"ignore"});
-        const failed = () => {
-          if (session.exited) return;
-          session.error = "无法打开浏览器，请重试登录。";
-          session.stage = "error";
-          terminal.kill();
-        };
-        browser.on("error", failed);
-        browser.on("exit", code => {if (code !== 0) failed();});
-      } else if (!manual && /browser|https:\/\/accounts\.google\.com/i.test(session.outputTail)) {
-        session.stage = "waiting-for-browser";
-        session.oauthSelectionSent = true;
-      }
-      return;
-    }
-    if (!session.oauthSelectionSent && hasGoogleOAuthLoginChoice(session.outputTail)) {
-      session.oauthSelectionSent = true;
-      session.stage = "selecting-google-oauth";
-      setTimeout(() => {
-        if (antigravityLoginSession !== session || session.exited) return;
-        try {
-          terminal.write("1\r");
-          session.stage = "waiting-for-browser";
-          antigravityLoginLastStatus = antigravityLoginStatus(session);
-        } catch {
-          session.exited = true;
-          session.stage = "error";
-          session.error = "agy 登录终端已关闭，无法启动 Google 授权。请重新点「登录」。";
-          antigravityLoginLastStatus = antigravityLoginStatus(session);
-          antigravityLoginSession = null;
-        }
-      }, 100);
-    }
-  });
-  terminal.onExit(({exitCode}) => {
-    session.exited = true;
-    if (session.startupTimer) clearTimeout(session.startupTimer);
-    if (mac && !session.error) {
-      session.stage = exitCode === 0 ? "finished" : "error";
-      if (exitCode !== 0) {
-        session.error = antigravityLoginFailure(session.outputTail, exitCode);
-      }
-    } else if (!session.error && !session.oauthSelectionSent) {
-      session.stage = "error";
-      session.error = "agy 已退出，没有启动 Google 登录。请检查 agy 安装或路径后重试。";
-    } else if (session.oauthSelectionSent) {
-      session.stage = "exited";
-    }
-    antigravityLoginLastStatus = antigravityLoginStatus(session);
-    if (antigravityLoginSession === session) antigravityLoginSession = null;
-  });
-  session.startupTimer = setTimeout(() => {
-    if (antigravityLoginSession !== session || session.oauthSelectionSent) return;
-    session.exited = true;
-    session.stage = "error";
-    session.error = "agy 启动后 30 秒内没有显示 Google 登录选项，登录流程未启动。请重试；若仍失败，请检查 agy 版本和路径。";
-    antigravityLoginLastStatus = antigravityLoginStatus(session);
-    antigravityLoginSession = null;
-    try {
-      terminal.kill();
-    } catch {
-      /* already closed */
-    }
-  }, 30_000);
-  session.startupTimer.unref?.();
-  return { opened: true, waitingForCode: true, loginMethod: "google-oauth" };
+  return macGoogleSubscription.startLogin({manual:input.manual===true,browserProfile:loadReviewSettings().antigravityBrowserProfile});
+  
 }
 
 export function submitAntigravityAuthorizationCode(input = {}) {
-  if (process.platform === 'darwin') return macGoogleSubscription.submitCode(input);
-  const code = String(typeof input === "string" ? input : input?.code || "").trim();
-  if (!code) throw new Error("请先粘贴浏览器显示的授权码。");
-  if (code.length > 2048 || /[\r\n\0]/.test(code)) {
-    throw new Error("授权码格式无效，请重新复制后再试。");
-  }
-  const session = antigravityLoginSession;
-  if (!session || session.exited) {
-    throw new Error("登录流程没有在等待授权。请先点「登录」重新启动浏览器授权。");
-  }
-  if (process.platform === "darwin" && session.stage !== "waiting-for-code")
-    throw new Error("请先选择授权码登录，等待浏览器打开后再提交。");
-  session.stage = "submitted";
-  session.outputTail = "";
-  session.terminal.write(`${code}\r`);
-  return { submitted: true };
+  return macGoogleSubscription.submitCode(input);
+  
 }
 
 export function getAntigravityLoginStatus() {
-  if (process.platform === 'darwin') return macGoogleSubscription.loginStatus();
-  return antigravityLoginStatus();
+  return macGoogleSubscription.loginStatus();
+  
 }
 
 export function cancelAntigravityLogin() {
-  if (process.platform === 'darwin') macGoogleSubscription.stop();
-  else stopAntigravityLoginChild();
+  macGoogleSubscription.stop();
   return {cancelled:true};
 }
 
 export function openAntigravityDocs() {
   const url = antigravityInstallHint().docs;
-  if (process.platform === "win32") {
-    spawn("cmd.exe", ["/c", "start", "", url], { detached: true, stdio: "ignore", windowsHide: true }).unref();
-  } else {
+  {
     spawn("/usr/bin/open", [url], { detached: true, stdio: "ignore" }).unref();
   }
   return { opened: true, url };
 }
 
 async function completeViaAntigravity({ system, user, model, signal, responseSchema } = {}) {
-  if (process.platform === 'darwin') {
+  {
     const started=Date.now();
     const selected=normalizeModelId(model||loadReviewSettings().model);
     const text=await macGoogleSubscription.complete({system,user,model:selected,signal,responseSchema});
     noteReviewTransport({provider:'antigravity',requestedModel:model,usedModel:selected,fallback:false,ms:Date.now()-started});
     return text;
   }
-  const settings = loadReviewSettings();
-  const cli = findAntigravityCli(settings.antigravityPath);
-  if (!cli) throw new Error("未找到 Antigravity CLI（agy）。请先在纠正设置里点「安装 agy」，或指定路径。");
-  if (process.platform === "darwin") {
-    const auth = await runAntigravityCli(["login", "--status"], { timeoutMs: 5000, signal });
-    if (auth.status !== 0) {
-      throw new Error(antigravityLoginLastStatus?.error ||
-        "Antigravity 尚未登录，已跳过智能纠错。基础听写与文案匹配仍可继续。");
-    }
-  }
-  sweepStaleAgyWorkDirs();
-  const work = agyReviewWorkspace();
-  const taskPath = path.join(work, "review-task.md");
-  const schemaPath = path.join(work, "review-schema.json");
-  fs.writeFileSync(taskPath, buildAntigravityTask({ system, user, responseSchema }), "utf8");
-  fs.writeFileSync(schemaPath, JSON.stringify(responseSchema || ANTIGRAVITY_REVIEW_SCHEMA), "utf8");
-  const baseArgs = [
-    "-p",
-    buildAntigravityJudgePrompt(taskPath, responseSchema),
-    "--add-dir",
-    work,
-    "--output-format",
-    "json",
-    "--print-timeout",
-    "8m",
-    "--disable-slash-commands",
-    "--json-schema",
-    schemaPath,
-  ];
-  const runOnce = async (modelFlags) => {
-    const result = await runAntigravityCli([...baseArgs, ...modelFlags], {
-      cwd: work,
-      timeoutMs: 9 * 60 * 1000,
-      signal,
-      timeoutMessage:
-        "纠正超时。agy 可能卡在授权。请点「登录」在可见终端跑一次 agy，完成 Gemini 套餐授权后再纠正。",
-    });
-    if (result.status !== 0 && !String(result.stdout || "").trim()) {
-      throw new Error(formatAntigravityError(result.stderr, result.status));
-    }
-    return extractAntigravityResponse(result.stdout, result.stderr);
-  };
-  const plans = antigravityRetryPlans(model || settings.model);
-  try {
-    let lastError;
-    for (let index = 0; index < plans.length; index += 1) {
-      try {
-        const text = await runOnce(plans[index]);
-        const flags = plans[index];
-        const usedIndex = flags.indexOf("--model");
-        noteReviewTransport({
-          provider: "antigravity",
-          requestedModel: mapToAntigravityModel(model || settings.model),
-          usedModel: usedIndex >= 0 ? flags[usedIndex + 1] : "(agy-default)",
-          fallback: index > 0,
-        });
-        return text;
-      } catch (error) {
-        lastError = error;
-        const canRetry =
-          index < plans.length - 1 && isUnavailableAgyModel(error?.message);
-        if (!canRetry) throw error;
-      }
-    }
-    throw lastError;
-  } finally {
-    try {
-      fs.unlinkSync(taskPath);
-    } catch {
-      /* agy may still hold the file; leftover is overwritten next run */
-    }
-    try {
-      fs.unlinkSync(schemaPath);
-    } catch {
-      /* same */
-    }
-  }
+  
 }
 
 export async function completeAntigravityReview({ system, user, signal = null, responseSchema = null } = {}) {
@@ -1875,7 +1641,7 @@ export async function completeAntigravityReview({ system, user, signal = null, r
     throw new Error("未找到 Antigravity CLI（agy）。请先在纠正设置里安装并登录 Antigravity。");
   }
   const settings = loadReviewSettings();
-  const model = process.platform === 'darwin' ? normalizeModelId(settings.model || DEFAULTS.model) : mapToAntigravityModel(settings.model || DEFAULTS.model);
+  const model = normalizeModelId(settings.model || DEFAULTS.model);
   return completeViaAntigravity({ system, user, model, signal, responseSchema });
 }
 
@@ -1889,7 +1655,7 @@ export async function completeGeminiReview({
   const model =
     settings.provider === "apple-local" ? APPLE_MODEL_ID :
     settings.provider === "antigravity"
-      ? (process.platform === 'darwin' ? normalizeModelId(settings.model || DEFAULTS.model) : mapToAntigravityModel(settings.model || DEFAULTS.model))
+      ? (normalizeModelId(settings.model || DEFAULTS.model))
       : fromAntigravityModel(settings.model || DEFAULTS.model) || DEFAULTS.model;
   if (settings.provider === "whisper-local") throw new Error("Whisper 用于音频复听。语义纠错或翻译请选择 Mac 本机 AI、Gemini 或 Vertex。");
   const started = Date.now();

@@ -3,7 +3,17 @@ function captionTextLayout() {
       }
       function captionWordsOf(caption) {
         if (!caption) return [];
-        if (Array.isArray(caption.words) && caption.words.length) return caption.words;
+        if (Array.isArray(caption.words) && caption.words.length) {
+          const start = Number(caption.start || 0);
+          const span = Math.max(0.04, Number(caption.end || 0) - start);
+          const total = caption.words.length;
+          return caption.words.map((word, index) => {
+            const wordStart = Number(word.start), wordEnd = Number(word.end);
+            if (Number.isFinite(wordStart) && Number.isFinite(wordEnd) && wordEnd > wordStart)
+              return word;
+            return { ...word, start: start + span * index / total, end: start + span * (index + 1) / total };
+          });
+        }
         const parts = String(caption.text || "")
           .split(/\s+/)
           .filter(Boolean);
@@ -188,7 +198,19 @@ function captionTextLayout() {
         const ascent = Number(sample.actualBoundingBoxAscent || layout.fontSize * 0.8);
         const baseline = ascent + Math.max(0, (layout.lineHeight - layout.fontSize) / 2);
         for (const line of layout.lines) {
-          for (const word of line.words) {
+          const lineScales = line.words.map((word) => {
+            const isActive = Number(time) >= Number(word.start) && Number(time) < Number(word.end);
+            const selected = style.keywordMode === true
+              ? highlightOn && word.emphasis === true
+              : highlightOn && isActive;
+            return selected ? clamp(Number(style.highlightScale ?? 1), 1, 1.5) : 1;
+          });
+          const lineExpansion = line.words.map((word, index) =>
+            Math.max(0, Number(word.width || 0) * (lineScales[index] - 1)));
+          const totalExpansion = lineExpansion.reduce((sum, value) => sum + value, 0);
+          let precedingExpansion = 0;
+          for (let wordIndex = 0; wordIndex < line.words.length; wordIndex += 1) {
+            const word = line.words[wordIndex];
             const status =
               Number(time) >= Number(word.end)
                 ? "past"
@@ -202,14 +224,16 @@ function captionTextLayout() {
             const wordScale = selected
               ? clamp(Number(style.highlightScale ?? 1), 1, 1.5)
               : 1;
-        const scrollHighlight = scrolling && status === "active" && highlightOn;
+            const wordX = word.x + precedingExpansion + lineExpansion[wordIndex] / 2 - totalExpansion / 2;
+            precedingExpansion += lineExpansion[wordIndex];
+            const scrollHighlight = scrolling && status === "active" && highlightOn;
             if ((animation === "word-pill" && status === "active") || scrollHighlight) {
               ctx.save();
               ctx.shadowColor = "transparent";
               ctx.fillStyle = scrollHighlight ? (style.scrollHighlightBackground || "#111111") : active;
               fillCaptionRoundRect(
                 ctx,
-                word.x - layout.fontSize * 0.08,
+                wordX - layout.fontSize * 0.08,
                 word.y + layout.fontSize * 0.06,
                 word.width + layout.fontSize * 0.16,
                 layout.fontSize * 1.02,
@@ -219,7 +243,7 @@ function captionTextLayout() {
             }
             ctx.save();
             if (wordScale !== 1) {
-              const centerX = word.x + word.width / 2;
+              const centerX = wordX + word.width / 2;
               const baselineY = word.y + baseline;
               ctx.translate(centerX, baselineY);
               ctx.scale(wordScale, wordScale);
@@ -229,13 +253,17 @@ function captionTextLayout() {
             if (strokeWidth > 0.1) {
               ctx.lineWidth = strokeWidth;
               ctx.strokeStyle = strokeColor;
-              ctx.strokeText(word.display, word.x, word.y + baseline);
+              ctx.strokeText(word.display, wordX, word.y + baseline);
             }
-            ctx.fillStyle =
-              scrollHighlight
-                ? (style.scrollHighlightText || "#ffffff")
-                : animation === "word-pill" && status === "active" ? "#101010" : color;
-            ctx.fillText(word.display, word.x, word.y + baseline);
+            // Keep the preset's configured text color. Forcing a dark fill here
+            // made active words unreadable whenever the pill background was
+            // disabled (as in older saved copies of the blue pill preset).
+            ctx.fillStyle = scrollHighlight
+              ? (style.scrollHighlightText || "#ffffff")
+              : animation === "word-pill" && status === "active"
+                ? (style.activeTextColor || "#ffffff")
+                : color;
+            ctx.fillText(word.display, wordX, word.y + baseline);
             ctx.restore();
           }
         }
@@ -304,13 +332,12 @@ function captionTextLayout() {
           160,
           Number(state.width || 1080) * 1.5,
         );
-        const paintedWidth = Number.parseFloat(
-          element.querySelector("canvas.caption-paint")?.style.width || "0",
-        ) || 0;
-        // The configured width controls line wrapping. A single-line caption can
-        // still paint wider than that limit, so keep its host and selection box
-        // at least as wide as the actual canvas and center it as one object.
-        applyTextBoxWidth(element, Math.max(configuredWidth, paintedWidth / Math.max(0.01, px)), px);
+        applyTextBoxWidth(element, configuredWidth, px);
+        const canvas = element.querySelector("canvas.caption-paint");
+        if (canvas && window.ReelsCanvasRenderer) {
+          canvas.style.width = "100%";
+          canvas.style.height = `${Number(element.dataset.captionHeight || state.captionStyle?.fontSize || 64) * px}px`;
+        }
         element.style.background = "transparent";
         element.style.padding = "0";
         element.style.borderRadius = "0";
@@ -320,7 +347,273 @@ function captionTextLayout() {
         element.style.lineHeight = "0";
         element.style.fontSize = "0";
       }
-      function paintCaptionFrame(caption, style, time, boxWidth, scale = 1, scrollDocument = null) {
+      function videoKitStyleForCaption(style = {}, renderState = state, mapControls = false) {
+        const original = !mapControls && style.sourceVideoKitId &&
+          videoKitMigratedCaptionPresets.find(preset => preset.style.sourceVideoKitId === style.sourceVideoKitId)?.style;
+        if (original && style.sourceVideoKitStyle) {
+          const baseline = normalizedCaptionStyle(original);
+          const edited = normalizedCaptionStyle(style);
+          const from = videoKitStyleForCaption(baseline, renderState, true);
+          const to = videoKitStyleForCaption(edited, renderState, true);
+          const source = { ...original.sourceVideoKitStyle };
+          for (const [key, value] of Object.entries(to)) {
+            if (!Object.is(value, from[key]) && (value == null || typeof value !== "object")) {
+              source[key] = value;
+            }
+          }
+          // The dedicated controls can select a value equal to a raw renderer field.
+          if (style.captionVideoKitAnimation != null) source.anim_in_type = style.captionVideoKitAnimation;
+          if (style.captionVideoKitScrolling != null) source.scrolling_mode = style.captionVideoKitScrolling;
+          return source;
+        }
+        if (style.sourceVideoKitStyle) {
+          const source = { ...style.sourceVideoKitStyle };
+          if (style.fontFamily) source.font_family = style.fontFamily;
+          if (Number.isFinite(Number(style.fontSize))) source.fontsize = Number(style.fontSize);
+          if (Number.isFinite(Number(style.fontWeight))) {
+            source.font_weight = Number(style.fontWeight);
+            source.bold = Number(style.fontWeight) >= 600;
+          }
+          if (style.fontItalic != null) source.italic = !!style.fontItalic;
+          if (style.textCase === "upper") source.text_transform = "uppercase";
+          else if (style.textCase === "lower") source.text_transform = "lowercase";
+          else if (style.textCase === "none") source.text_transform = "none";
+          // VideoKit presets keep their original renderer fields, but editable
+          // controls must override those fields so the canvas and export respond
+          // immediately to changes made in the inspector.
+          source.color_text = style.color || style.textColor || "#ffffff";
+          source.color_high = style.highlight || style.highlightColor || source.color_text;
+          source.highlight_enabled = style.highlightEnabled !== false;
+          source.karaoke_highlight = style.highlightEnabled !== false;
+          source.use_stroke = Number(style.stroke || 0) > 0;
+          source.border_width = Math.max(0, Number(style.stroke || 0));
+          source.color_outline = style.strokeColor || "#000000";
+          source.opacity_outline = 255;
+          source.shadow = Number(style.shadow || 0) > 0;
+          source.shadow_blur = source.shadow ? Math.max(0, Number(style.shadowBlur ?? style.shadow)) : 0;
+          source.shadow_offset_x = source.shadow ? Math.round(Math.cos(Number(style.shadowAngle || 45) * Math.PI / 180) * Number(style.shadowDistance || 0)) : 0;
+          source.shadow_offset_y = source.shadow ? Math.round(Math.sin(Number(style.shadowAngle || 45) * Math.PI / 180) * Number(style.shadowDistance || 0)) : 0;
+          source.color_shadow = style.shadowColor || "#000000";
+          source.opacity_shadow = Math.round(255 * (source.shadow ? Number(style.shadowOpacity ?? 0.75) : 0));
+          source.use_box = style.backgroundEnabled === true;
+          source.color_bg = style.background || style.backgroundColor || "#000000";
+          source.opacity_bg = source.use_box ? Math.round(255 * Number(style.backgroundOpacity ?? 0.75)) : 0;
+          source.box_radius = Math.max(0, Number(style.radius ?? style.backgroundRadius ?? 0));
+          source.box_padding_x = Math.max(0, Number(style.backgroundWidth ?? style.padding ?? source.box_padding_x ?? 14));
+          source.box_padding_y = Math.max(0, Number(style.backgroundHeight ?? style.padding ?? source.box_padding_y ?? 14));
+          source.dynamic_box = style.highlightStyle === "block";
+          source.color_high_bg = style.highlight || "#ffd21f";
+          source.dynamic_radius = Math.max(0, Number(style.highlightBlockRadius ?? style.radius ?? 0));
+          source.high_padding = Math.max(0, Number(style.highlightBlockWidth ?? style.backgroundWidth ?? 12));
+          source.letter_spacing = Number(style.letterSpacing || 0);
+          source.word_spacing = Number(style.wordSpacing || 0);
+          source.line_spacing = Number(style.lineHeight || source.line_spacing || 1.15);
+          source.wrap_width_percent = Math.max(20, Math.min(150,
+            Number(renderState.captionTransform?.width || Number(renderState.width || 1080) * 0.84) /
+            Math.max(1, Number(renderState.width || 1080)) * 100));
+          if (style.captionVideoKitAnimation != null) source.anim_in_type = style.captionVideoKitAnimation;
+          if (style.captionVideoKitScrolling != null) {
+            source.scrolling_mode = style.captionVideoKitScrolling;
+            source.scrolling_visible_lines = Math.max(1, Number(style.captionScrollAbove ?? 1) + Number(style.captionScrollBelow ?? 1) + 1);
+            source.color_high_bg = style.scrollHighlightBackground || source.color_high_bg;
+            source.color_high = style.scrollHighlightText || source.color_high;
+          }
+          return source;
+        }
+        const fontSize = Math.max(12, Number(style.fontSize || 64));
+        const highlight = style.highlightEnabled !== false;
+        const background = style.backgroundEnabled === true;
+        return {
+          font_family: style.fontFamily || "Arial",
+          font_weight: Number(style.fontWeight || 700),
+          fontsize: fontSize,
+          bold: Number(style.fontWeight || 700) >= 600,
+          italic: style.italic === true || style.fontItalic === true || style.fontStyle === "italic",
+          color_text: style.color || style.textColor || "#ffffff",
+          color_high: style.highlight || style.highlightColor || style.color || "#ffd21f",
+          highlight_enabled: highlight,
+          karaoke_highlight: highlight,
+          use_stroke: Number(style.stroke || 0) > 0,
+          color_outline: style.strokeColor || "#000000",
+          border_width: Number(style.stroke || 0),
+          opacity_outline: 255,
+          shadow: Number(style.shadow || 0) > 0,
+          shadow_blur: Math.max(0, Number(style.shadowBlur || style.shadow || 0)),
+          shadow_offset_x: Math.round(Math.cos(Number(style.shadowAngle || 45) * Math.PI / 180) * Number(style.shadowDistance || 0)),
+          shadow_offset_y: Math.round(Math.sin(Number(style.shadowAngle || 45) * Math.PI / 180) * Number(style.shadowDistance || 0)),
+          color_shadow: style.shadowColor || "#000000",
+          opacity_shadow: Math.round(255 * Number(style.shadowOpacity ?? 0.75)),
+          use_box: background,
+          color_bg: style.background || "#000000",
+          opacity_bg: background ? Math.round(255 * Number(style.backgroundOpacity ?? 0.75)) : 0,
+          box_radius: Number(style.radius || 0),
+          box_padding_x: Number(style.backgroundWidth ?? style.padding ?? 14),
+          box_padding_y: Number(style.backgroundHeight ?? style.padding ?? 14),
+          dynamic_box: style.highlightStyle === "block",
+          color_high_bg: style.highlight || "#ffd21f",
+          opacity_high_bg: 255,
+          dynamic_radius: Number(style.highlightBlockRadius ?? style.radius ?? 0),
+          high_padding: Number(style.highlightBlockWidth ?? 12),
+          pos_x: 0.5,
+          pos_y: Number(style.captionYRatio ?? 0.56),
+          letter_spacing: Number(style.letterSpacing || 0),
+          word_spacing: Number(style.wordSpacing || 0),
+          wrap_width_percent: Math.max(20, Math.min(150,
+            Number(renderState.captionTransform?.width || Number(renderState.width || 1080) * 0.84) /
+            Math.max(1, Number(renderState.width || 1080)) * 100)),
+          wrap_lines: Number(renderState.captionLines ?? style.captionLines ?? 2),
+          auto_wrap: true,
+          balanced_two_line_wrap: true,
+          max_words_per_line: 0,
+          text_transform: style.textCase === "upper" ? "uppercase" : style.textCase === "lower" ? "lowercase" : "none",
+          anim_in_type: style.captionVideoKitAnimation ?? (["fade", "none", "pop", "typewriter", "underline_sweep", "line_focus", "scatter_pop", "word_random_position", "kinetic_glow_stack", "three_word_focus_stack", "rolling_rainbow_karaoke", "rolling_quill_karaoke", "rolling_word_escalator", "free_scatter_orbit"].includes(style.animation) ? style.animation : "fade"),
+        };
+      }
+      function setVideoKitCaptionContext(renderer, renderState = state) {
+        if (typeof renderer?.setContextSegments !== "function") return;
+        const segments = (renderState.captions || []).map(caption => ({
+          id: caption.id,
+          start: Number(caption.start || 0),
+          end: Number(caption.end || caption.start || 0),
+          text: String(caption.text || ""),
+          edited_text: String(caption.text || ""),
+          words: captionWordsOf(caption).map(word => ({ word: String(word.display || ""), start: Number(word.start || 0), end: Number(word.end || 0) })),
+        }));
+        renderer.setContextSegments(segments);
+      }
+      function anchorTimelineCaption(source, placement = {}) {
+        // Timeline placement is independent of the preset's thumbnail anchor.
+        // Passing an explicit neutral anchor also avoids effect-specific defaults.
+        source.pos_x = 0.5;
+        source.pos_y = 0.5;
+        return {dx: Number(placement.x || 0), dy: Number(placement.y || 0)};
+      }
+      const captionFontLoads = new Map();
+      const managedCaptionFontFamilies = new Set();
+      function ensureCaptionFont(source) {
+        const family = String(source.font_family || "").split(",")[0].trim().replace(/^["']|["']$/g, "");
+        const id = family.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        if (!id || /^(?:system-ui|sans-serif|serif|monospace)$/.test(id) || !document.fonts) return null;
+        const weight = Number(source.font_weight || (source.bold === false ? 400 : 700));
+        const spec = `${source.italic ? "italic " : ""}${weight} 32px ${JSON.stringify(family)}`;
+        const key = spec;
+        if (captionFontLoads.has(key)) return captionFontLoads.get(key);
+        const ctx = captionMeasureCtx({}, 32);
+        const probe = "Hamburgefonts Wli 0123456789";
+        ctx.font = `${spec}, monospace`;
+        const first = ctx.measureText(probe).width;
+        ctx.font = `${spec}, serif`;
+        if (!managedCaptionFontFamilies.has(family) && Math.abs(first - ctx.measureText(probe).width) < 0.01) {
+          captionFontLoads.set(key, null);
+          return null;
+        }
+        const load = nativeCall("installFont", id, {family, weight, italic: !!source.italic})
+          .then(font => {
+            managedCaptionFontFamilies.add(family);
+            registerFontFace(font);
+            return document.fonts.load(spec);
+          })
+          .then(() => {
+            captionExportRasterCache.clear();
+            if (state.captionStyle && videoKitStyleForCaption(state.captionStyle,state).font_family?.split(",")[0].trim() === family)
+              renderAll();
+          })
+          .catch(() => {})
+          .finally(() => captionFontLoads.set(key, null));
+        captionFontLoads.set(key, load);
+        return load;
+      }
+      function prepareTimelineCaptionLayout(style, frameW, frameH, renderState) {
+        const source = videoKitStyleForCaption(style, renderState);
+        source.font_family = String(source.font_family || "Arial").split(",")[0].trim().replace(/^["']|["']$/g, "");
+        const placement = renderState.captionTransform || {};
+        const {dx, dy} = anchorTimelineCaption(source, placement);
+        const scale = Math.max(0.2, Number(placement.scale || 1));
+        const requestedWidth = clamp(Number(placement.width) || frameW * 0.8, 160, frameW * 1.5);
+        const safeWidth = Math.max(1, (frameW * 0.96 - 2 * Math.abs(dx)) / scale);
+        const width = Math.min(requestedWidth, safeWidth);
+        const border = Math.max(0, Number(source.border_width || 0), source.stroke_expand_enabled
+          ? Number(source.stroke_expand_layers || 3) * Number(source.stroke_expand_step || 4) + Number(source.stroke_expand_feather || 8)
+          : 0);
+        const padding = Math.max(12, Number(source.box_padding_x || 0), Number(source.box_padding_left || 0),
+          Number(source.box_padding_right || 0), Number(source.high_padding || 0));
+        const available = Math.max(1, width - 2 * (border + padding + 3));
+        source.timeline_wrap_width = available;
+        if (source.advanced_textbox_enabled) {
+          const height = Math.max(frameH, Number(source.advanced_textbox_h || 0));
+          source.advanced_textbox_w = available;
+          source.advanced_textbox_h = height;
+          source.advanced_textbox_x = (frameW - available) / 2;
+          source.advanced_textbox_y = (frameH - height) / 2;
+        }
+        source.wrap_width_percent = 100 * available / frameW;
+        // The timed layout already decides both line breaks and cue breaks.
+        source.auto_wrap = false;
+        source.balanced_two_line_wrap = false;
+        source.max_words_per_line = 0;
+        const maxLines = ["2", "two", "double"].includes(String(renderState.captionLines ?? style.captionLines).toLowerCase()) ? 2 : 1;
+        const fontSize = Number(source.fontsize || 64);
+        const wordSpacing = Math.max(0, Number(source.word_spacing || 0), Number(source.random_word_spacing || 0));
+        const fontStyle = {
+          fontFamily: source.font_family, fontWeight: source.font_weight || (source.bold === false ? 400 : 700),
+          fontItalic: source.italic, letterSpacing: source.letter_spacing,
+        };
+        const api = captionTextLayout();
+        const names = api.captionManuscriptNames(renderState.script);
+        const plans = new WeakMap();
+        function pages(caption) {
+          const cached = plans.get(caption);
+          if (cached) return cached;
+          const result = api.captionDisplaySegments(caption, captionWordsOf(caption), renderState.script)
+            .flatMap(segment => api.paginateCaptionDisplay(segment, {
+              maxLines, maxWidth: available, names, language: renderState.manuscriptLanguage || "en",
+              measure: text => {
+                const display = source.text_transform === "uppercase" ? text.toUpperCase() : source.text_transform === "lowercase" ? text.toLowerCase() : text;
+                return measureCaptionWord(display, fontStyle, fontSize) + wordSpacing * (display.split(" ").length - 1);
+              },
+            }));
+          plans.set(caption, result);
+          return result;
+        }
+        return { source, dx, dy, scale, width, pages };
+      }
+      function renderTimelineVideoKitCaption(renderer, caption, style, time, frameW, frameH, renderState, prepared) {
+        const {source, dx, dy, scale, width, pages} = prepared || prepareTimelineCaptionLayout(style, frameW, frameH, renderState);
+        const plan = pages(caption);
+        const segment = plan.findLast(page => page.start <= time + 0.00051) ?? plan[0];
+        const renderStyle = { ...source, fontsize: Math.max(8, Number(source.fontsize || 64) * segment.fit) };
+        const ctx = renderer.ctx;
+        ctx.save();
+        try {
+          ctx.translate(frameW / 2 + dx, frameH / 2 + dy);
+          ctx.scale(scale, scale);
+          ctx.beginPath();
+          ctx.rect(-width / 2, -frameH / scale - Math.abs(dy / scale), width, (frameH + Math.abs(dy)) * 2 / scale);
+          ctx.clip();
+          ctx.translate(-frameW / 2, -frameH / 2);
+          renderer.timelineCaptionHeight = renderStyle.fontsize * 1.4 * Math.max(1, segment.lines.length);
+          renderer.renderSubtitle(renderStyle, segment, Number(time || 0), frameW, frameH);
+        } finally {
+          ctx.restore();
+        }
+      }
+      function paintCaptionFrame(caption, style, time, boxWidth, scale = 1, scrollDocument = null, renderState = state, reusableRenderer = null) {
+        if (window.ReelsCanvasRenderer) {
+          const frameW = Math.max(320, Math.round(Number(renderState.width) || 1080));
+          const frameH = Math.max(320, Math.round(Number(renderState.height) || 1920));
+          const canvas = reusableRenderer?.canvas || document.createElement("canvas");
+          if (canvas.width !== frameW) canvas.width = frameW;
+          if (canvas.height !== frameH) canvas.height = frameH;
+          const renderer = reusableRenderer?.renderer || new window.ReelsCanvasRenderer(canvas);
+          if (!reusableRenderer) setVideoKitCaptionContext(renderer, renderState);
+          renderer.ctx.clearRect(0, 0, frameW, frameH);
+          try {
+            renderTimelineVideoKitCaption(renderer, caption, style, time, frameW, frameH, renderState, reusableRenderer?.prepared);
+          } finally {
+            if (!reusableRenderer) renderer.dispose?.();
+          }
+          return { canvas, width: frameW, height: frameH, videoKitFullFrame: true };
+        }
         const api = captionTextLayout();
         const paintCaption = style.captionMotion === "vertical-scroll" ? scrollDocument || captionScrollDocument() : caption;
         const layout = layoutCaptionForCanvas(paintCaption, style, boxWidth * scale, scale);
@@ -354,10 +647,25 @@ function captionTextLayout() {
         if (!element) return null;
         if (!caption) {
           element.replaceChildren();
+          if (videoKitCaptionOverlay) videoKitCaptionOverlay.hidden = true;
           captionPaintState = { key: "", layout: null, style: null, pad: 0, caption: null };
           return null;
         }
-        const style = state.captionStyle || {};
+        const style = {...(state.captionStyle || {}),captionLines:state.captionLines};
+        if (window.ReelsCanvasRenderer) {
+          let legacyCanvas = element.querySelector("canvas.caption-paint");
+          if (!legacyCanvas) {
+            element.replaceChildren();
+            legacyCanvas = document.createElement("canvas");
+            legacyCanvas.className = "caption-paint";
+            element.appendChild(legacyCanvas);
+          }
+          legacyCanvas.getContext("2d")?.clearRect(0, 0, legacyCanvas.width, legacyCanvas.height);
+          legacyCanvas.style.visibility = "hidden";
+          paintVideoKitCaptionOverlay(element, caption, style, state.currentTime);
+          return legacyCanvas;
+        }
+        element.querySelector("canvas.caption-paint")?.style.setProperty("visibility", "");
         const paintCaption = style.captionMotion === "vertical-scroll" ? captionScrollDocument() : caption;
         const boxWidth = Number(state.captionTransform.width || state.width * 0.8);
         const key = captionPaintKey(paintCaption, style, boxWidth, 1);
@@ -400,11 +708,61 @@ function captionTextLayout() {
         ctx.clip();
         paintCaptionToContext(ctx, layout, style, state.currentTime, 1);
         ctx.restore();
+        paintVideoKitCaptionOverlay(element, caption, style, state.currentTime);
         const px = (($("frame")?.clientWidth) || state.width) / Math.max(1, state.width);
         canvas.style.width = `${width * px}px`;
         canvas.style.height = `${height * px}px`;
         return canvas;
       }
+      let videoKitCaptionOverlay = null;
+      function paintVideoKitCaptionOverlay(element, caption, style, time) {
+        const enabled = !!window.ReelsCanvasRenderer && !!caption;
+        if (!enabled) {
+          if (videoKitCaptionOverlay) {
+            videoKitCaptionOverlay.getContext("2d")?.clearRect(0, 0, videoKitCaptionOverlay.width, videoKitCaptionOverlay.height);
+            videoKitCaptionOverlay.hidden = true;
+          }
+          if (element) element.style.opacity = "";
+          return;
+        }
+        const frameW = Math.max(320, Math.round(Number(state.width) || 1080));
+        const frameH = Math.max(320, Math.round(Number(state.height) || 1920));
+        const layer = $("frame") || $("previewClipLayer");
+        if (!videoKitCaptionOverlay) {
+          videoKitCaptionOverlay = document.createElement("canvas");
+          videoKitCaptionOverlay.className = "videokit-caption-overlay";
+          Object.assign(videoKitCaptionOverlay.style, { position: "absolute", inset: "0", width: "100%", height: "100%", pointerEvents: "none" });
+        }
+        if (videoKitCaptionOverlay.parentElement !== layer) layer?.appendChild(videoKitCaptionOverlay);
+        videoKitCaptionOverlay.hidden = false;
+        videoKitCaptionOverlay.style.zIndex = String(Number(element?.style.zIndex || 10) + 1);
+        videoKitCaptionOverlay.style.transform = "none";
+        videoKitCaptionOverlay.style.transformOrigin = "center center";
+        if (videoKitCaptionOverlay.width !== frameW || videoKitCaptionOverlay.height !== frameH) {
+          videoKitCaptionOverlay.width = frameW;
+          videoKitCaptionOverlay.height = frameH;
+        }
+        ensureCaptionFont(videoKitStyleForCaption(style, state));
+        const renderer = new window.ReelsCanvasRenderer(videoKitCaptionOverlay);
+        try {
+          setVideoKitCaptionContext(renderer, state);
+          paintCaptionFrame(caption, style, time, state.captionTransform.width, 1, null, state, {
+            canvas: videoKitCaptionOverlay, renderer,
+          });
+          if (element) element.dataset.captionHeight = String(renderer.timelineCaptionHeight);
+        } finally {
+          renderer.dispose?.();
+        }
+        if (element) element.style.opacity = "";
+      }
+      window.previewCaptionTransformDuringDrag = ({ dx = 0, dy = 0, scale = 1 } = {}) => {
+        if (!videoKitCaptionOverlay || videoKitCaptionOverlay.hidden) return;
+        const frame = $("frame");
+        const px = (frame?.clientWidth || state.width) / Math.max(1, Number(state.width || 1080));
+        const py = (frame?.clientHeight || state.height) / Math.max(1, Number(state.height || 1920));
+        videoKitCaptionOverlay.style.transformOrigin = "center center";
+        videoKitCaptionOverlay.style.transform = `translate(${Number(dx || 0) * px}px, ${Number(dy || 0) * py}px) scale(${Math.max(0.01, Number(scale || 1))})`;
+      };
       function renderCaptionWords(element, caption) {
         paintCaptionPreview(element, caption, { relayout: true });
       }
@@ -587,16 +945,113 @@ function captionTextLayout() {
           y: Number(y || 0) - (Number(frameH || 0) - Number(h || 0)) / 2,
         };
       }
+      async function sendLiveCaptionFrames(jobId, source, fps, duration, signal) {
+        const {width,height}=source;
+        const captions=source.captions.filter(c=>c.text?.trim() && source.trackVisibility?.[c.trackId || "caption"]!==false)
+          .sort((a,b)=>a.start-b.start);
+        const canvas=document.createElement("canvas");
+        canvas.width=width;canvas.height=height;
+        const ctx=canvas.getContext("2d",{willReadFrequently:true});
+        const renderer=new window.ReelsCanvasRenderer(canvas);
+        setVideoKitCaptionContext(renderer,source);
+        const style={...source.captionStyle,captionLines:source.captionLines};
+        const prepared = prepareTimelineCaptionLayout(style, width, height, source);
+        const blank=new Uint8Array(width*height*4);
+        const url="/live-caption/"+jobId+"/";
+        try {
+          for(let i=0,j=0;i<Math.ceil(duration*fps);i++){
+            signal.throwIfAborted();
+            const time=i/fps;
+            while(j+1<captions.length && captions[j+1].start<=time)j++;
+            const caption=captions[j];
+            let frame=blank;
+            if(caption && caption.start<=time && time<caption.end){
+              paintCaptionFrame(caption,style,time,width*.8,1,null,source,{canvas,renderer,prepared});
+              frame=ctx.getImageData(0,0,width,height).data;
+            }
+            let response;
+            for(let attempt=0;attempt<120;attempt++){
+              response=await fetch(url+i,{method:"POST",body:frame,signal});
+              if(response.status!==409 || i!==0)break;
+              await new Promise(resolve=>setTimeout(resolve,100));
+            }
+            if(!response.ok)throw Error("发送字幕帧失败 "+response.status);
+          }
+          await fetch(url+"end",{method:"POST",signal});
+        } finally {renderer.dispose?.();}
+      }
+      async function streamCaptionOverlay(source, signal) {
+        const captions = source.captions.filter(c => c.text?.trim() && source.trackVisibility?.[c.trackId || "caption"] !== false)
+          .sort((a,b) => a.start-b.start);
+        if (!captions.length) return {images:[]};
+        if (!window.ReelsCanvasRenderer || captions.some(c => c.compoundId))
+          return rasterizeCaptionsForExport(null,source);
+        if (captions.some((c,i) => i && c.start < captions[i-1].end)) {
+          return rasterizeCaptionsForExport(null,source,signal,true);
+        }
+        const width = source.width, height = source.height, fps = Number(source.video?.frameRate || 30);
+        const style = {...source.captionStyle,captionLines:source.captionLines};
+        const canvas = document.createElement("canvas");
+        canvas.width = width; canvas.height = height;
+        const ctx = canvas.getContext("2d",{willReadFrequently:true});
+        const renderer = new window.ReelsCanvasRenderer(canvas);
+        const transform = source.captionTransform || {};
+        const scroll = style.captionMotion === "vertical-scroll" ? captionScrollDocument() : null;
+        setVideoKitCaptionContext(renderer,source);
+        let session;
+        try {
+          session = await nativeCall("openCaptionStream",{width,height,fps});
+          const end = captions[captions.length-1].end;
+          for (let index=0, current=0; index < Math.ceil(end*fps); index++) {
+            signal.throwIfAborted();
+            const time=index/fps;
+            while(current<captions.length && time>=captions[current].end) current++;
+            ctx.clearRect(0,0,width,height);
+            if (current<captions.length && time>=captions[current].start) {
+              const shot=paintCaptionFrame(captions[current],style,time,transform.width || width*.8,transform.scale || 1,scroll,source,{canvas,renderer});
+              if (shot?.canvas !== canvas) return await rasterizeCaptionsForExport(null,source);
+            }
+            const response=await fetch('/caption-frame/'+session.id+'/'+index,{method:'POST',body:ctx.getImageData(0,0,width,height).data.buffer,signal});
+            if (!response.ok) throw Error('字幕帧写入失败');
+          }
+          const path=await nativeCall("closeCaptionStream",session.id,false);
+          const directory=session.directory;
+          session=null;
+          return {directory,images:[{path,start:0,end,pixelExact:true,fullFrame:true,trackId:"caption",_clipAssistantCaptionRaster:true,_clipAssistantCaptionMovie:true}]};
+        } catch(error) {
+          signal.throwIfAborted();
+          return await rasterizeCaptionsForExport(null,source);
+        } finally {
+          if(session) await nativeCall("closeCaptionStream",session.id,true).catch(()=>{});
+          renderer.dispose?.();
+        }
+      }
       const captionExportRasterCache = new Map();
-      async function rasterizeCaptionsForExport(onlyTime = null, sourceState = state) {
+      function rasterizeCaptionsForExport(onlyTime = null, sourceState = state, signal, packed=false) {
+        const snapshot=JSON.parse(JSON.stringify(Object.fromEntries(
+          ['projectId','width','height','captionLines','captionStyle','captionTransform','captions','trackVisibility','timelineFrameRate','script','manuscriptLanguage']
+            .map(key=>[key,sourceState[key]]))));
+        snapshot.trackVisibility ||= {};
+        snapshot.captionTransform ||= {};
+        snapshot.captionStyle ||= {};
+        // Each export owns an immutable project snapshot and private canvases.
+        // A global promise chain serialized four-project exports and left the
+        // UI looking idle while every project's animated caption frames waited.
+        return rasterizeCaptionSnapshot(onlyTime,snapshot,signal,packed);
+      }
+      async function rasterizeCaptionSnapshot(onlyTime, sourceState, signal, packed) {
         const captions = (sourceState.captions || []).filter(
           (item) =>
             String(item.text || "").trim() &&
             sourceState.trackVisibility[item.trackId || "caption"] !== false,
         );
         if (!captions.length) return { images: [], directory: "" };
-        const cacheKey=JSON.stringify([onlyTime,sourceState.projectId,sourceState.width,sourceState.height,
-          sourceState.captionLines,sourceState.captionStyle,sourceState.captionTransform,captions]);
+        if (window.ReelsCanvasRenderer) {
+          await ensureCaptionFont(videoKitStyleForCaption(sourceState.captionStyle, sourceState));
+          signal?.throwIfAborted();
+        }
+        const cacheKey=JSON.stringify([!!packed,onlyTime,sourceState.projectId,sourceState.width,sourceState.height,
+          sourceState.captionLines,sourceState.captionStyle,sourceState.captionTransform,sourceState.script,sourceState.manuscriptLanguage,captions]);
         const cached=captionExportRasterCache.get(cacheKey);
         if(cached){
           const availability=await nativeCall('assetAvailability',cached.images.map(image=>image.path));
@@ -618,60 +1073,231 @@ function captionTextLayout() {
           (style.highlightEnabled !== false && style.keywordMode !== true) ||
           style.captionMotion === "vertical-scroll";
         const scrollDocument = style.captionMotion === "vertical-scroll" ? withIsolatedProjectMatchState(sourceState,()=>captionScrollDocument()) : null;
+        const fps = Math.max(12, Math.min(30, Number(sourceState.video?.frameRate || sourceState.timelineFrameRate || 30)));
+        const prepared = window.ReelsCanvasRenderer ? prepareTimelineCaptionLayout(style, frameW, frameH, sourceState) : null;
+        const rendererStyle = prepared?.source || videoKitStyleForCaption(style, sourceState);
+        const captionSegments = caption => prepared
+          ? prepared.pages(caption).flatMap(page => api.captionHighlightSegments(page, highlightOn))
+          : api.captionHighlightSegments(caption, highlightOn);
+        const animation = String(rendererStyle.anim_in_type || "none").toLowerCase();
+        // Imported presets may animate through renderer flags as well as the
+        // named entrance and exit. Sample them for the full caption lifetime.
+        const reusableStaticSegments = !style.sourceVideoKitStyle &&
+          style.captionMotion !== "vertical-scroll" && !rendererStyle.scrolling_mode &&
+          (!rendererStyle.anim_out_type || rendererStyle.anim_out_type === "none") &&
+          ["none", "fade"].includes(animation);
+        const rasterSamples = (caption, start, end) => {
+          if (onlyTime != null) return [[onlyTime, end]];
+          if (!reusableStaticSegments) {
+            const count = Math.max(1, Math.ceil((end - start) * fps));
+            return Array.from({ length: count }, (_, index) => {
+              const sample = start + Math.min((end - start) - 0.001, index / fps);
+              return [sample, Math.min(end, sample + 1 / fps)];
+            });
+          }
+          const cueStart = prepared?.pages(caption).findLast(page => page.start <= start + 0.00051)?.start ?? Number(caption.start ?? start);
+          const fadeEnd = animation === "fade" ? cueStart + (Number(rendererStyle.anim_in_duration) || 0.3) : start;
+          const animatedEnd = Math.min(end, Math.max(start, fadeEnd));
+          const samples = [];
+          for (let sample = start; sample < animatedEnd - 0.0001; sample += 1 / fps)
+            samples.push([sample, Math.min(animatedEnd, sample + 1 / fps)]);
+          if (animatedEnd < end - 0.0001) samples.push([animatedEnd, end]);
+          if (!samples.length) samples.push([start, end]);
+          return samples;
+        };
+        let plannedFrames = 0;
+        for (const caption of captions) {
+          const segments = typeof api.captionHighlightSegments === "function"
+            ? captionSegments(caption)
+            : [{ start: Number(caption.start || 0), end: Number(caption.end || 0) }];
+          for (const segment of segments) {
+            const start = Number(segment.start || 0), end = Number(segment.end || start);
+            if (end > start + 0.01 && (onlyTime == null || (onlyTime >= start && onlyTime < end)))
+              plannedFrames += rasterSamples(caption, start, end).length;
+          }
+        }
         const images = [];
         const frame = document.createElement("canvas");
         frame.width = frameW; frame.height = frameH;
+        const captionCanvas = window.ReelsCanvasRenderer ? document.createElement("canvas") : null;
+        let reusableCaptionRenderer = null;
+        if (captionCanvas) {
+          captionCanvas.width = frameW;
+          captionCanvas.height = frameH;
+          const renderer = new window.ReelsCanvasRenderer(captionCanvas);
+          setVideoKitCaptionContext(renderer, sourceState);
+          reusableCaptionRenderer = { canvas: captionCanvas, renderer, prepared };
+        }
+        // These pop/fade effects and the velvet brush paint around the
+        // subtitle's anchor. Full-screen and customized effects keep their
+        // full canvas.
+        const velvetPreset = videoKitMigratedCaptionPresets.find(
+          preset => preset.style.sourceVideoKitId === "sub-248"
+        )?.style.sourceVideoKitStyle;
+        const boundedVelvet = !!velvetPreset && style.sourceVideoKitId === "sub-248" &&
+          Object.keys(rendererStyle).every(key =>
+            ["pos_x", "pos_y", "timeline_wrap_width", "wrap_width_percent", "auto_wrap",
+              "balanced_two_line_wrap", "max_words_per_line", "font_family", "font_weight",
+              "color_text", "color_high", "border_width", "fontsize"].includes(key) ||
+            Object.is(rendererStyle[key], velvetPreset[key]));
+        const useCaptionBand = !!prepared && !packed && (reusableStaticSegments || boundedVelvet) &&
+          !captions.some(caption => caption.compoundId);
+        let bandTop = 0, bandHeight = frameH;
+        if (useCaptionBand) {
+          const stroke = Math.max(0, Number(rendererStyle.border_width || 0));
+          const halo = Math.max(0, Number(rendererStyle.shadow_blur || 0)) * 4 +
+            Math.abs(Number(rendererStyle.shadow_offset_y || 0));
+          const halfHeight = Math.ceil((Number(rendererStyle.fontsize || 64) * (boundedVelvet ? 1.85 : 2.5) +
+            Math.max(0, Number(rendererStyle.box_padding_y || 0)) + stroke * 3 + halo + 16) * scale);
+          const center = frameH / 2 + prepared.dy;
+          bandTop = Math.max(0, Math.floor((center - halfHeight) / 2) * 2);
+          const bandBottom = Math.min(frameH, Math.ceil((center + halfHeight) / 2) * 2);
+          if (bandBottom > bandTop && bandBottom - bandTop < frameH * 0.85) {
+            bandHeight = bandBottom - bandTop;
+          } else {
+            bandTop = 0;
+          }
+        }
+        const cropped = bandHeight < frameH;
+        frame.height = bandHeight;
         const ctx = frame.getContext("2d");
-        let serial = 0, pendingBytes = 0;
+        if (cropped) ctx.globalCompositeOperation = "copy";
+        let serial = 0, pendingBytes = 0, completedFrames = 0, lastProgressAt = 0;
         const pending = [];
+        const repeated = [];
+        let previousRaster; 
         const flush = async () => {
           if(!pending.length)return;
           const batch=pending.splice(0);pendingBytes=0;
+          if (packed) {
+            const blobs=await Promise.all(batch.map(item=>item.input));
+            const sizes=new Uint32Array(blobs.map(blob=>blob.size));
+            const id=directory.split(/[\\/]/).pop().slice("caption-raster-".length);
+            const response=await fetch("/caption-packets/"+id,{method:"POST",body:new Blob([sizes,...blobs]),headers:{"X-Frame-Count":String(batch.length)},signal});
+            if(!response.ok)throw Error("透明字幕批次写入失败");
+            const offsets=await response.json();
+            batch.forEach((item,i)=>{item.image.offset=offsets[i];item.image.size=sizes[i];});
+            return;
+          }
           const paths=await nativeCall('writeCaptionRasters',batch.map(item=>item.input));
           if(!Array.isArray(paths)||paths.length!==batch.length)throw Error('字幕图片批次写入不完整');
           batch.forEach((item,index)=>item.image.path=paths[index]);
         };
-        for (const caption of captions) {
-          const segments =
-            typeof api.captionHighlightSegments === "function"
-              ? api.captionHighlightSegments(caption, highlightOn)
-              : [{ start: Number(caption.start || 0), end: Number(caption.end || 0) }];
-          for (const segment of segments) {
-            const start = Number(segment.start || 0);
-            const end = Number(segment.end || start);
-            if (end <= start + 0.01 || (onlyTime != null && !(onlyTime >= start && onlyTime < end))) continue;
-            const shot = paintCaptionFrame(caption, style, start + 0.001, boxWidth, scale, scrollDocument);
-            if (!shot?.canvas) continue;
-            ctx.clearRect(0, 0, frameW, frameH);
-            ctx.drawImage(
-              shot.canvas,
-              frameW / 2 + shiftX - shot.width / 2,
-              frameH / 2 + shiftY - shot.height / 2,
-            );
-            const dataUrl=frame.toDataURL("image/png");
-            if(pendingBytes+dataUrl.length>16*1024*1024)await flush();
-            const input={directory,name:`c${serial++}.png`,dataUrl};
-            const image={
-              path: "",
-              start,
-              end,
-              x: 0,
-              y: 0,
-              pixelExact: true,
-              fullFrame: true,
-              sourceWidth: frameW,
-              sourceHeight: frameH,
-              opacity: 1,
-              _clipAssistantCaptionRaster: true,
-              trackId: "caption",
-              compoundId: caption.compoundId || "",
-              compoundStackOrder: Number(caption.compoundStackOrder || 0),
-            };
-            images.push(image);pending.push({input,image});pendingBytes+=dataUrl.length;
-            if(pending.length>=12)await flush();
+        const encodes = [];
+        function encodeCaptionPng(canvas) {
+          if (typeof canvas.toBlob !== "function") {
+            return Promise.resolve(canvas.toDataURL("image/png"));
           }
+          return new Promise(resolve => canvas.toBlob(resolve, "image/png")).then(blob => {
+            if (!blob) return null;
+            if (packed) return blob;
+            return new Promise(resolve => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(reader.result);
+              reader.onerror = () => resolve(null);
+              reader.readAsDataURL(blob);
+            });
+          });
         }
-        await flush();
+        async function drainEncodes() {
+          if (!encodes.length) return;
+          const batch = encodes.splice(0);
+          const results = await Promise.all(batch.map(item => item.encoding));
+          for (const [index, bytes] of results.entries()) {
+            signal?.throwIfAborted();
+            if (!bytes) throw Error("字幕图片编码失败");
+            const image = batch[index].image;
+            const length = typeof bytes === "string" ? bytes.length : bytes.size;
+            const sameRaster = !packed && previousRaster?.dataUrl === bytes;
+            if (sameRaster && previousRaster.image.compoundId === image.compoundId &&
+                Math.abs(previousRaster.image.end - image.start) < 1e-6) {
+              previousRaster.image.end = image.end;
+            } else {
+              images.push(image);
+              if (sameRaster) {
+                repeated.push([image, previousRaster.image]);
+              } else {
+                if (pending.length >= 12 || pendingBytes + length > 16 * 1024 * 1024) await flush();
+                const input = packed
+                  ? typeof bytes === "string" ? new Blob([Uint8Array.from(atob(bytes.slice(22)), char => char.charCodeAt(0))]) : bytes
+                  : {directory, name:`c${serial++}.png`, dataUrl:bytes};
+                pending.push({input,image});
+                pendingBytes += length;
+                if (!packed) previousRaster = {dataUrl:bytes,image};
+              }
+            }
+            completedFrames++;
+          }
+          if (typeof window.onCaptionRasterProgress === "function" &&
+              (completedFrames === plannedFrames || Date.now() - lastProgressAt > 250)) {
+            lastProgressAt = Date.now();
+            window.onCaptionRasterProgress(sourceState.projectId, completedFrames, plannedFrames);
+          }
+          if (pending.length >= 12) await flush();
+        }
+        try {
+          for (const caption of captions) {
+            const segments =
+              typeof api.captionHighlightSegments === "function"
+                ? captionSegments(caption)
+                : [{ start: Number(caption.start || 0), end: Number(caption.end || 0) }];
+            for (const segment of segments) {
+              const start = Number(segment.start || 0);
+              const end = Number(segment.end || start);
+              if (end <= start + 0.01 || (onlyTime != null && !(onlyTime >= start && onlyTime < end))) continue;
+              const samples = rasterSamples(caption, start, end);
+              for (const [sampleTime, sampleEnd] of samples) {
+                signal?.throwIfAborted();
+                const shot = paintCaptionFrame(caption, style, sampleTime, boxWidth, scale, scrollDocument, sourceState, reusableCaptionRenderer);
+                if (!shot?.canvas) continue;
+                if (cropped) {
+                  ctx.drawImage(shot.canvas, 0, bandTop, frameW, bandHeight, 0, 0, frameW, bandHeight);
+                } else if (!shot.videoKitFullFrame) {
+                  ctx.clearRect(0, 0, frameW, frameH);
+                  ctx.drawImage(shot.canvas,
+                    frameW / 2 + shiftX - shot.width / 2,
+                    frameH / 2 + shiftY - shot.height / 2);
+                }
+                const image={
+                  path: "",
+                  start: sampleTime,
+                  end: sampleEnd,
+                  x: 0,
+                  y: cropped ? bandTop + (bandHeight - frameH) / 2 : 0,
+                  pixelExact: true,
+                  fullFrame: !cropped,
+                  sourceWidth: frameW,
+                  sourceHeight: bandHeight,
+                  ...(cropped ? { _clipAssistantCaptionBand: true } : {}),
+                  opacity: 1,
+                  _clipAssistantCaptionRaster: true,
+                  trackId: "caption",
+                  compoundId: caption.compoundId || "",
+                  compoundStackOrder: Number(caption.compoundStackOrder || 0),
+                };
+                const encoding = encodeCaptionPng(shot.videoKitFullFrame && !cropped ? shot.canvas : frame);
+                encodes.push({ image, encoding });
+                if (encodes.length === 8) await drainEncodes();
+              }
+            }
+          }
+          await drainEncodes();
+          await flush();
+          for (const [image, original] of repeated) image.path=original.path;
+          if (packed && images.length) {
+            signal.throwIfAborted();
+            ctx.clearRect(0,0,frameW,frameH);
+            const samples=images.map(({offset,size,start,end})=>({offset,size,start,end}));
+            const path=await nativeCall("packCaptionOverlay",{directory,samples,blank:frame.toDataURL()});
+            images.splice(0,images.length,{path,start:0,end:samples.reduce((n,s)=>Math.max(n,s.end),0)+1,pixelExact:true,fullFrame:true,trackId:"caption",_clipAssistantCaptionRaster:true,_clipAssistantCaptionMovie:true});
+          }
+        } catch (error) {
+          if (packed) await nativeCall("discardCaptionPackets",directory).catch(()=>{});
+          throw error;
+        } finally {
+          reusableCaptionRenderer?.renderer.dispose?.();
+          if (captionCanvas) { captionCanvas.width = 0; captionCanvas.height = 0; }
+        }
         captionExportRasterCache.set(cacheKey,{directory,images:images.map(image=>({...image}))});
         while(captionExportRasterCache.size>8)captionExportRasterCache.delete(captionExportRasterCache.keys().next().value);
         return { images, directory };

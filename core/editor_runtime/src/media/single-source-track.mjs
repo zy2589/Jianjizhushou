@@ -17,3 +17,43 @@ export function singleSourceTrackPlan(config, isPlainVisual) {
  const video=clips.map(c=>({...c,settings:{...c},playbackRate:(c.sourceEnd-c.sourceStart)/(c.end-c.start)}));
  return {...config,noMainVideoSource:false,includeVideo:true,mainVideoClips:video,mainAudioClips:promoteAudio ? audio.map(c=>({...c,muted:config.trackVisibility?.[c.trackId]===false})) : [],videoLayers:[],audioAssets:promoteAudio ? [] : audio,singleSourcePlanned:true,singleSourceAudioPlanned:promoteAudio};
 }
+
+// A fully opaque source track covers the main picture for the entire export.
+// Keep the main audio and external mixes, since those can still be audible.
+export function fullCoverSourceTrackPlan(config, info, isPlainVisual) {
+  if (config.disableSingleSourcePlan || config.fullCoverSourceCuts || !config.inputPath ||
+      config.mainAudioPath || config.includeVideo === false || (config.compoundClips || []).length ||
+      config.lut?.path || (config.blemishMarks || []).length ||
+      Object.values(config.beauty || {}).some(value => Number(value) > 0)) return config;
+  const fps = Number(config.fps || 30);
+  const width = Number(config.width), height = Number(config.height);
+  if (!width || !height || Number(info.rotation || 0) !== 0 ||
+      info.width !== info.displayWidth || info.height !== info.displayHeight ||
+      info.width * height !== info.height * width || Math.abs(Number(info.frameRate) - fps) > 1e-6 ||
+      Math.abs(Number(info.averageFrameRate) - fps) > 1e-6 || !Number.isFinite(info.averageFrameRate) ||
+      Math.abs(Number(info.videoStartTime)) > 1e-6 || !Number.isFinite(info.videoStartTime)) return config;
+  const cuts = [...(config.videoLayers || [])].sort((a, b) => a.start - b.start);
+  if (cuts.length < 2 || !isPlainVisual(config.videoTransform || {}) ||
+      Number(config.audio?.speed || 1) !== 1) return config;
+  const track = cuts[0].trackId || "video-overlay";
+  const source = path.resolve(config.inputPath);
+  const sameSource = item => !!item.path && path.resolve(item.path) === source;
+  const onFrame = time => Number.isFinite(time) && Math.abs(time * fps - Math.round(time * fps)) < 1e-5;
+  const plainCuts = cuts.every((clip, index) =>
+    sameSource(clip) && isPlainVisual(clip) && !clip.compoundId &&
+    (clip.trackId || "video-overlay") === track && config.trackVisibility?.[track] !== false &&
+    [clip.start, clip.end, clip.sourceStart, clip.sourceEnd].every(onFrame) &&
+    clip.end > clip.start && clip.sourceStart >= 0 &&
+    Math.abs((clip.end - clip.start) - (clip.sourceEnd - clip.sourceStart)) < 1e-6 &&
+    (index === 0 ? clip.start === 0 :
+      Math.abs(clip.start - cuts[index - 1].end) < 1e-6 && clip.sourceStart >= cuts[index - 1].sourceEnd - 1e-6));
+  if (!plainCuts || Math.abs(cuts.at(-1).end - Number(config.outputDuration)) > 1e-6 ||
+      !(cuts.at(-1).sourceEnd <= Number(info.videoDuration) + 1e-6) ||
+      (config.mainVideoClips || []).some(clip => (clip.trackId || "video") !== track)) return config;
+  return {
+    ...config,
+    videoLayers: [],
+    fullCoverSourceCuts: cuts,
+    sharedExternalAudio: !!info.audioCodec && (config.audioAssets || []).every(sameSource),
+  };
+}

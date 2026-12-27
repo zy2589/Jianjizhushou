@@ -126,7 +126,7 @@ class DownloadForm(HTMLParser):
 def download_tiktok(url,target,cancel,progress):
     if not is_tiktok(url):raise ValueError('不是 TikTok 视频链接')
     with requests.Session() as session:
-        session.headers['User-Agent']='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36'
+        session.headers['User-Agent']='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36'
         response=session.post('https://tikdown.net/download.php',data={'URLT':url},timeout=(20,60),allow_redirects=False)
         response.raise_for_status()
         if cancel.is_set():raise RuntimeError('任务已取消')

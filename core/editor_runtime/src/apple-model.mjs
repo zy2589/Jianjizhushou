@@ -10,7 +10,7 @@ function helperPath(){
   return process.env.CLIPASSIST_APPLE_MODEL_HELPER || path.join(process.env.CLIPASSIST_INSTALL_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)),"../../../.."),"runtime","apple-model-helper");
 }
 export function appleModelStatus({refresh=false}={}){
-  if(process.platform!=="darwin")return {available:false,reason:"需要 Mac"};
+  ;
   if(Number(os.release().split('.')[0])<25)return {available:false,reason:"Mac 本机 AI 需要 macOS 26 或更新版本，请选择其他纠正模式"};
   if(!refresh && availabilityCache && Date.now()-availabilityCache.at<15000)return availabilityCache.value;
   const helper=helperPath();

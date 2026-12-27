@@ -13,14 +13,12 @@ def settings_location():
     configured = os.environ.get('VIDEO_DOWNLOADER_DATA_DIR')
     if configured:
         return Path(configured) / 'settings.json'
-    if sys.platform == 'darwin':
-        return Path.home() / 'Library' / 'Application Support' / '剪辑助手' / 'Downloader' / 'settings.json'
-    directory = Path(__file__).parent
-    if getattr(sys, 'frozen', False):
-        directory = Path(sys.executable).parent
-        if directory.name.casefold() in ('runtime', '_internal'):
-            directory = directory.parent
-    return directory / 'settings.json'
+    return Path.home() / 'Library' / 'Application Support' / '剪辑助手' / 'Downloader' / 'settings.json'
+
+
+def download_denoise_initial(settings):
+    """Start the global denoise slider at zero on every launch."""
+    return 0
 
 
 def _mac_downloader_file(name):
@@ -42,24 +40,12 @@ def _mac_downloader_file(name):
 
 def global_template_fallback_path():
     """Store only the shared visual style in writable per-user app data if Documents is blocked."""
-    if sys.platform == 'darwin':
-        return _mac_downloader_file('global-template.json')
-    local_app_data = os.environ.get('LOCALAPPDATA')
-    if not local_app_data and sys.platform == 'darwin':
-        local_app_data = str(Path.home() / 'Library' / 'Application Support' / 'ClipAssistant')
-    if not local_app_data: return None
-    return Path(local_app_data) / 'ClipAssistant' / 'Downloader' / 'global-template.json'
+    return _mac_downloader_file('global-template.json')
 
 
 def canva_page_cache_fallback_path():
     """Store the private page cache in writable per-user data when Documents is protected."""
-    if sys.platform == 'darwin':
-        return _mac_downloader_file('canva-page-audit.json')
-    local_app_data = os.environ.get('LOCALAPPDATA')
-    if not local_app_data and sys.platform == 'darwin':
-        local_app_data = str(Path.home() / 'Library' / 'Application Support' / 'ClipAssistant')
-    if not local_app_data: return None
-    return Path(local_app_data) / 'ClipAssistant' / 'Downloader' / 'canva-page-audit.json'
+    return _mac_downloader_file('canva-page-audit.json')
 
 
 def seed_user_data(data_directory, bundle_directory):
@@ -162,21 +148,12 @@ def read_settings(path):
 def update_settings(path, **changes):
     path = Path(path)
     with path.with_suffix('.lock').open('a+b') as lock:
-        if os.name == 'nt':
-            import msvcrt
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        import fcntl
+        fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             _update_settings(path, changes)
         finally:
-            if os.name == 'nt':
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(lock, fcntl.LOCK_UN)
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def _update_settings(path, changes):

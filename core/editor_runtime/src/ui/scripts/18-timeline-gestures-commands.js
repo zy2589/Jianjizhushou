@@ -280,6 +280,12 @@ function scaleTimelineClipGeometry(ratio) {
           $("selectionBox").style.transform = spliceStyle?.region ? "none" : transform;
           if (objectDrag.widthResize)
             $("selectionBox").style.width = `${objectDrag.obj.width * (fw / state.width)}px`;
+          if (state.selected.type === "caption")
+            window.previewCaptionTransformDuringDrag?.({
+              dx: Number(objectDrag.obj.x || 0) - Number(objectDrag.x || 0),
+              dy: Number(objectDrag.obj.y || 0) - Number(objectDrag.y || 0),
+              scale: Number(objectDrag.obj.scale || 1) / Math.max(0.01, Number(objectDrag.scale || 1)),
+            });
           if (spliceStyle?.region && window.spliceSelectionMode?.({
             type: state.selected.type === "video" ? "main" : "layer",
             clip: objectDrag.obj,
@@ -2123,7 +2129,8 @@ function scaleTimelineClipGeometry(ratio) {
       function syncCaptionMotionControls(style = state.captionStyle || {}) {
         const mode = $("captionMotion");
         const range = $("captionScrollRange");
-        if (mode) mode.value = style.captionMotion === "vertical-scroll" ? "vertical-scroll" : "none";
+        const scrolling = style.captionVideoKitScrolling ?? (style.sourceVideoKitStyle?.scrolling_mode === true || style.captionMotion === "vertical-scroll");
+        if (mode) mode.value = scrolling ? "vertical-scroll" : "none";
         if (range) range.style.display = mode?.value === "vertical-scroll" ? "grid" : "none";
         if ($("captionScrollAbove")) $("captionScrollAbove").value = String(clamp(Number(style.captionScrollAbove ?? 1), 0, 4));
         if ($("captionScrollBelow")) $("captionScrollBelow").value = String(clamp(Number(style.captionScrollBelow ?? 1), 0, 4));
@@ -2133,8 +2140,9 @@ function scaleTimelineClipGeometry(ratio) {
       function applyCaptionMotionControls() {
         const style = state.captionStyle || (state.captionStyle = {});
         snapshot();
-        const wasScrolling = style.captionMotion === "vertical-scroll";
+        const wasScrolling = style.captionVideoKitScrolling ?? style.captionMotion === "vertical-scroll";
         style.captionMotion = $("captionMotion")?.value === "vertical-scroll" ? "vertical-scroll" : "none";
+        style.captionVideoKitScrolling = style.captionMotion === "vertical-scroll";
         style.captionScrollAbove = clamp(Number($("captionScrollAbove")?.value ?? 1), 0, 4);
         style.captionScrollBelow = clamp(Number($("captionScrollBelow")?.value ?? 1), 0, 4);
         style.scrollHighlightBackground = $("scrollHighlightBackground")?.value || "#111111";
@@ -2150,6 +2158,17 @@ function scaleTimelineClipGeometry(ratio) {
         syncCaptionMotionControls(style);
         renderAll();
         queueAutosave();
+      }
+      const captionVideoKitAnimationControl = $("captionVideoKitAnimation");
+      if (captionVideoKitAnimationControl) {
+        captionVideoKitAnimationControl.onchange = () => {
+          const style = currentStyle() || state.captionStyle;
+          if (!style) return;
+          snapshot();
+          style.captionVideoKitAnimation = captionVideoKitAnimationControl.value;
+          style.animation = captionVideoKitAnimationControl.value;
+          refreshLiveTextStyle(true);
+        };
       }
       ["captionMotion", "captionScrollAbove", "captionScrollBelow", "scrollHighlightBackground", "scrollHighlightText"].forEach((id) => {
         const control = $(id);
@@ -2219,12 +2238,9 @@ function scaleTimelineClipGeometry(ratio) {
       }
       async function setCaptionLineMode(mode) {
         const next = normalizeCaptionLineMode(mode);
-        if (next === normalizeCaptionLineMode(state.captionLines) && document.querySelector("[data-caption-lines].active")) {
-          syncCaptionLineButtons();
-          return;
-        }
         snapshot();
         state.captionLines = next;
+        state.captionStyle.captionLines = next;
         if ((state.captions || []).length) {
           state.captions = await applyCaptionGrouping(state.captions, next);
           keepCaptionSelection();
@@ -2357,6 +2373,32 @@ function scaleTimelineClipGeometry(ratio) {
         }
       };
       $("presetList").onclick = (e) => {
+        const categoryJump = e.target.closest("[data-videokit-category]");
+        if (categoryJump) {
+          const target = $("presetList").querySelector(`[data-videokit-category-index="${Number(categoryJump.dataset.videokitCategory)}"]`);
+          if (target) {
+            target.open = true;
+            target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          }
+          return;
+        }
+        const favoriteBtn = e.target.closest("[data-toggle-caption-favorite]");
+        if (favoriteBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          window.toggleCaptionPresetFavorite?.(favoriteBtn.dataset.toggleCaptionFavorite);
+          return;
+        }
+        const hideVideoKitPackBtn = e.target.closest("[data-hide-videokit-pack]");
+        if (hideVideoKitPackBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          const keys = presets.filter(preset => String(preset.category || "").startsWith("VideoKit · ")).map(builtinCaptionPresetKey);
+          if (confirm(`确定从预设列表移除整个 VideoKit 效果包（${keys.length} 款）吗？已应用到字幕的样式不受影响，可用“恢复已删除预设”找回。`)) {
+            if (window.hideBuiltinCaptionPresetPack?.(keys)) toast(`已移除 VideoKit 整包（${keys.length} 款），可随时恢复`);
+          }
+          return;
+        }
         const restoreHiddenBtn = e.target.closest("[data-restore-hidden-builtin-presets]");
         if (restoreHiddenBtn) {
           e.preventDefault();
@@ -2370,9 +2412,9 @@ function scaleTimelineClipGeometry(ratio) {
           e.stopPropagation();
           const key = hideBuiltinBtn.dataset.hideBuiltinPreset;
           const target = presets.find((preset) => builtinCaptionPresetKey(preset) === key);
-          if (target && confirm(`确定从预设列表删除「${target.name}」吗？已应用到字幕的样式不受影响。`)) {
+          if (target) askConfirm(`确定从预设列表删除「${target.name}」吗？已应用到字幕的样式不受影响。`, () => {
             if (window.hideBuiltinCaptionPreset?.(key)) toast(`已删除预设「${target.name}」`);
-          }
+          });
           return;
         }
         const editBtn = e.target.closest("[data-edit-preset]");
@@ -2381,14 +2423,9 @@ function scaleTimelineClipGeometry(ratio) {
           const customIdx = Number(editBtn.dataset.editPreset);
           const target = customPresets[customIdx];
           if (!target) return;
-          snapshot();
-          state.captionStyle = normalizedCaptionStyle(target.style || {});
+          e.preventDefault();
           editingCaptionPresetId = target.id;
-          $("captionPresetName").value = target.name || "我的字幕样式";
-          $("captionPresetModal").classList.add("on");
-          renderAll();
-          updateInspector();
-          $("captionPresetName").focus();
+          openCaptionPresetEditor(target.name || '我的字幕样式',target.style || {});
           return;
         }
         const delBtn = e.target.closest("[data-del-preset]");
@@ -2396,18 +2433,14 @@ function scaleTimelineClipGeometry(ratio) {
           e.stopPropagation();
           const customIdx = Number(delBtn.dataset.delPreset);
           const target = customPresets[customIdx];
-          if (target && confirm(`确定要永久删除自定义模板「${target.name}」吗？`)) {
-            nativeCall("deleteCaptionPreset", { id: target.id })
-              .then(() => {
-                customPresets.splice(customIdx, 1);
-                try {
-                  localStorage.setItem("clipassistant_custom_caption_presets", JSON.stringify(customPresets));
-                } catch (err) {}
-                renderPresets();
-                toast("自定义模板已永久删除");
-              })
-              .catch((error) => toast(`删除失败：${error.message}`));
-          }
+          e.preventDefault();
+          if(target)askConfirm(`删除自定义模板「${target.name}」？已应用到字幕的样式不受影响。`,async()=>{
+            try{
+              const removed=await nativeCall('deleteCaptionPreset',{id:target.id});
+              await loadCustomPresets();
+              toast(removed?'自定义模板已删除':'此模板已经不存在，列表已刷新');
+            }catch(error){toast(`删除失败：${error.message}`);}
+          },'删除自定义模板');
           return;
         }
         const b = e.target.closest("[data-preset]");
@@ -2420,10 +2453,9 @@ function scaleTimelineClipGeometry(ratio) {
         state.captionStyle.backgroundWidth = Number(preset.style?.backgroundWidth ?? state.captionStyle.padding ?? 14);
         state.captionStyle.backgroundHeight = Number(preset.style?.backgroundHeight ?? state.captionStyle.padding ?? 14);
         state.captionStyle.radius = Number(preset.style?.radius ?? 20);
-        if (Number.isFinite(Number(preset.style?.captionYRatio)))
-          state.captionTransform.y = Math.round((Number(preset.style.captionYRatio) - 0.5) * Number(state.height || 1920));
-        if (preset.style?.captionLines != null)
-          state.captionLines = normalizeCaptionLineMode(preset.style.captionLines);
+        // Applying a visual preset must not silently switch the editor back
+        // to the two-line layout stored in the imported template metadata.
+        state.captionStyle.captionLines = state.captionLines;
         if (preset.style?.keywordMode === true) {
           const stopWords = new Set("a an and are as at be been but by can could did do does for from had has have he her hers him his how i if in into is it its just me my of on or our ours she so than that the their them then there these they this those to too up us was we were what when where which who will with would you your".split(" "));
           for (const caption of state.captions || []) {
@@ -2474,20 +2506,37 @@ function scaleTimelineClipGeometry(ratio) {
         words[0]?.classList.add("past");
         words[1]?.classList.add("active");
       };
-      let editingCaptionPresetId = "";
-      $("saveCaptionPreset").onclick = () => {
-        editingCaptionPresetId = "";
-        $("captionPresetName").value = `我的样式 ${customPresets.length + 1}`;
-        $("captionPresetModal").classList.add("on");
-        $("captionPresetName").focus();
-        $("captionPresetName").select();
+      let editingCaptionPresetId = '', editingCaptionPresetStyle = {};
+      function openCaptionPresetEditor(name,style){
+        editingCaptionPresetStyle=JSON.parse(JSON.stringify(style));
+        $('captionPresetName').value=name;
+        const fields={Family:style.fontFamily||'Arial Black',Size:style.fontSize??75,Weight:style.fontWeight??800,Color:style.color||'#ffffff',Highlight:style.highlight||'#fff275',Background:style.background||'#000000',Stroke:style.stroke??0,Shadow:style.shadow??0};
+        for(const [key,value] of Object.entries(fields))$('captionPreset'+key).value=value;
+        $('captionPresetHighlightEnabled').checked=style.highlightEnabled!==false;
+        $('captionPresetBackgroundEnabled').checked=!!style.backgroundEnabled;
+        $('captionPresetModal').classList.add('on');
+        $('captionPresetName').focus();
+      }
+      $('saveCaptionPreset').onclick=()=>{
+        editingCaptionPresetId='';
+        openCaptionPresetEditor(`我的样式 ${customPresets.length+1}`,state.captionStyle||{});
       };
       $("captionPresetCancel").onclick = () =>
         $("captionPresetModal").classList.remove("on");
       $("captionPresetConfirm").onclick = async () => {
         const name = $("captionPresetName").value.trim();
         if (!name) return;
-        const currentCapStyle = state.captionStyle || currentStyle() || {};
+        const currentCapStyle={...editingCaptionPresetStyle,
+          fontFamily:$('captionPresetFamily').value.trim()||'Arial Black',
+          fontSize:clamp(Number($('captionPresetSize').value)||75,10,300),fontWeight:clamp(Number($('captionPresetWeight').value)||800,100,900),
+          color:$('captionPresetColor').value,highlight:$('captionPresetHighlight').value,background:$('captionPresetBackground').value,
+          highlightEnabled:$('captionPresetHighlightEnabled').checked,backgroundEnabled:$('captionPresetBackgroundEnabled').checked,
+          stroke:clamp(Number($('captionPresetStroke').value)||0,0,30),shadow:clamp(Number($('captionPresetShadow').value)||0,0,30)};
+        if (currentCapStyle.fontFamily !== editingCaptionPresetStyle.fontFamily) {
+          currentCapStyle.fontPath = "";
+        }
+        if($('captionPresetConfirm').disabled)return;
+        $('captionPresetConfirm').disabled=true;
         try {
           const savedPreset = await nativeCall("saveCaptionPreset", {
             id: editingCaptionPresetId,
@@ -2504,7 +2553,7 @@ function scaleTimelineClipGeometry(ratio) {
           editingCaptionPresetId = "";
         } catch (error) {
           toast(`保存失败：${error.message}`);
-        }
+        }finally{$("captionPresetConfirm").disabled=false;}
       };
       const registeredFontPaths = new Set();
       let availableLocalFonts = [];

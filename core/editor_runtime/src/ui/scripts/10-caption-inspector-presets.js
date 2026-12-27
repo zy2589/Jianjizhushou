@@ -174,7 +174,7 @@ function renderIssues() {
       }
       function renderCaptionReferenceChanges(caption) {
         caption.textAuditBaseline ??= caption.text || '';
-        const differs = captionCorrectionDiffers;
+        const differs = (spoken,expected)=>captionLanguageReviewDiffers(spoken,expected,state.manuscriptLanguage||'en');
         const changes = (caption.textChanges || []).filter(change => change.kind !== 'manual' && differs(change.before, change.after)).map(change =>
           `<div class="caption-mismatch-suggestion small status"><span>${escapeHtml(change.before)}（识别文案） → ${escapeHtml(change.after)}（正确文案）</span></div>`).join('');
         return changes + (caption.words || []).map((word,index) => {
@@ -351,6 +351,40 @@ function renderIssues() {
       function allCaptionPresets() {
         return [...customPresets, ...presets];
       }
+      const captionPresetFavoritesStorageKey = "clipassistant_favorite_caption_presets";
+      function captionPresetFavoriteKey(preset, isCustom = false) {
+        return isCustom ? `custom:${String(preset?.id || "")}` : `builtin:${builtinCaptionPresetKey(preset)}`;
+      }
+      let durableCaptionFavorites = null;
+      function captionPresetFavoriteKeys() {
+        if (durableCaptionFavorites) return new Set(durableCaptionFavorites);
+        try {
+          const values = JSON.parse(localStorage.getItem(captionPresetFavoritesStorageKey) || "[]");
+          return new Set(Array.isArray(values) ? values.filter(value => typeof value === "string") : []);
+        } catch { return new Set(); }
+      }
+      let favoriteWrite = Promise.resolve();
+      window.toggleCaptionPresetFavorite = key => {
+        favoriteWrite = favoriteWrite.then(async () => {
+        try {
+          const favorites = captionPresetFavoriteKeys();
+          const value = String(key || "");
+          if (!value) return false;
+          const added = !favorites.has(value);
+          if (added) favorites.add(value); else favorites.delete(value);
+          await nativeCall("captionPresetFavorites",[...favorites]);
+          durableCaptionFavorites=[...favorites];
+          localStorage.setItem(captionPresetFavoritesStorageKey, JSON.stringify([...favorites]));
+          renderPresets();
+          toast(added ? "已加入收藏模板" : "已从收藏模板移除");
+          return added;
+        } catch (error) {
+          toast(`收藏失败：${error.message}`);
+          return false;
+        }
+        });
+        return favoriteWrite;
+      };
       const hiddenBuiltinCaptionPresetStorageKey = "clipassistant_hidden_builtin_caption_presets";
       function builtinCaptionPresetKey(preset) {
         return `${String(preset?.category || "")}::${String(preset?.name || "")}`;
@@ -366,12 +400,31 @@ function renderIssues() {
       window.hideBuiltinCaptionPreset = (key) => {
         try {
           const hidden = hiddenBuiltinCaptionPresetKeys();
-          hidden.add(String(key || ""));
+          const targetKey = String(key || "");
+          const target = presets.find((preset) => builtinCaptionPresetKey(preset) === targetKey);
+          if (!target) return false;
+          const variant = videoKitVariantKey(target);
+          for (const preset of presets) {
+            if (videoKitVariantKey(preset) === variant)
+              hidden.add(builtinCaptionPresetKey(preset));
+          }
           localStorage.setItem(hiddenBuiltinCaptionPresetStorageKey, JSON.stringify([...hidden]));
           renderPresets();
           return true;
         } catch (error) {
           toast(`删除失败：${error.message}`);
+          return false;
+        }
+      };
+      window.hideBuiltinCaptionPresetPack = (keys) => {
+        try {
+          const hidden = hiddenBuiltinCaptionPresetKeys();
+          for (const key of Array.isArray(keys) ? keys : []) hidden.add(String(key || ""));
+          localStorage.setItem(hiddenBuiltinCaptionPresetStorageKey, JSON.stringify([...hidden]));
+          renderPresets();
+          return true;
+        } catch (error) {
+          toast(`整包移除失败：${error.message}`);
           return false;
         }
       };
@@ -441,7 +494,14 @@ function renderIssues() {
           : value;
       }
       function renderPresetCard(p, i, isCustom = false) {
-        p = {...p, style:window.ClipAssistantPresetSafety.sanitizePresetStyle(p.style)};
+        const sourceStyle = p.style;
+        const safeStyle = window.ClipAssistantPresetSafety.sanitizePresetStyle(sourceStyle);
+        if (sourceStyle?.sourceVideoKitPreset === true && sourceStyle.sourceVideoKitStyle) {
+          safeStyle.sourceVideoKitPreset = true;
+          safeStyle.sourceVideoKitStyle = sourceStyle.sourceVideoKitStyle;
+          safeStyle.sourceVideoKitId = sourceStyle.sourceVideoKitId;
+        }
+        p = {...p, style:safeStyle};
         const bg = p.style.backgroundEnabled ? (p.style.background || "#131922") : "transparent";
         const strokePx = Math.min(3, Math.max(0, Number(p.style.stroke || 0)));
         const strokeCss = strokePx > 0 ? `-webkit-text-stroke:${strokePx}px ${p.style.strokeColor || "#000"};paint-order:stroke fill;` : "";
@@ -451,52 +511,288 @@ function renderIssues() {
           : p.style.textCase === "none"
             ? `<span class="word">Dear God,</span><span class="word">thank You</span>`
             : `<span class="word">Amazing</span><span class="word active">Story</span>`;
+        const favoriteKey = captionPresetFavoriteKey(p, isCustom);
+        const favorited = captionPresetFavoriteKeys().has(favoriteKey);
+        const favoriteAction = `<button type="button" class="preset-favorite-btn${favorited ? " active" : ""}" data-toggle-caption-favorite="${escapeHtml(favoriteKey)}" aria-pressed="${favorited}" title="${favorited ? "从收藏模板移除" : "添加到收藏模板"}">${favorited ? "★" : "☆"}</button>`;
         const cardActions = isCustom
-          ? `<span class="preset-actions"><button type="button" class="preset-edit-btn" data-edit-preset="${i}" title="修改自定义模板">修改</button><button type="button" class="preset-del-btn" data-del-preset="${i}" title="删除自定义模板">删除</button></span>`
-          : `<span class="preset-actions"><button type="button" class="preset-del-btn" data-hide-builtin-preset="${escapeHtml(builtinCaptionPresetKey(p))}" title="从预设列表删除">删除</button></span>`;
+          ? `<span class="preset-actions">${favoriteAction}<button type="button" class="preset-edit-btn" data-edit-preset="${i}" title="修改自定义模板">修改</button><button type="button" class="preset-del-btn" data-del-preset="${i}" title="删除自定义模板">删除</button></span>`
+          : `<span class="preset-actions">${favoriteAction}<button type="button" class="preset-del-btn" data-hide-builtin-preset="${escapeHtml(builtinCaptionPresetKey(p))}" title="从预设列表删除">删除</button></span>`;
+        const videoKitPreview = `<canvas class="videokit-preset-thumb" width="360" height="640" data-videokit-preset-index="${i}" aria-label="${escapeHtml(p.name)} 字幕效果预览"></canvas>`;
         return `<div class="preset${isCustom ? " preset-custom" : " preset-system"}" role="button" tabindex="0" data-preset="${i}" title="${escapeHtml(p.name)}">
           ${cardActions}
-          <span class="captionobject anim-enter" data-animation="${escapeHtml(p.style.animation || "fade")}" style="--active:${p.style.highlight || "#ffd21f"};font-family:'${p.style.fontFamily || "Helvetica"}',sans-serif;font-weight:${p.style.fontWeight || 700};color:${presetPreviewColor(p.style, i)};-webkit-text-stroke:${Math.min(3, Math.max(0, Number(p.style.stroke || 0)) * 2)}px ${presetPreviewStroke(p.style, i)};paint-order:stroke fill;${shadowCss}background:${bg};padding:3px 6px;border-radius:${Math.min(16, p.style.radius || 0)}px">
-            ${previewText}
-          </span>
+          ${videoKitPreview}
           <span class="small ellipsis">${escapeHtml(p.name)}</span>
         </div>`;
       }
+      function videoKitVariantKey(preset) {
+        const source = preset?.style?.sourceVideoKitStyle || preset?.style || {};
+        const visualColorKey = /(^|_)(?:color|colour)(?:_|$)/i;
+        const appearanceValue = value => typeof value === "string" && /^(#[\da-f]{3,8}|rgba?\(|hsla?\()/i.test(value.trim());
+        const normalized = Object.fromEntries(Object.entries(source)
+          .filter(([key, value]) => !visualColorKey.test(key) && !appearanceValue(value))
+          .sort(([a], [b]) => a.localeCompare(b)));
+        return JSON.stringify(normalized);
+      }
+      function captionPresetFeatureCategory(preset) {
+        const style = preset?.style || {};
+        const source = style.sourceVideoKitStyle || {};
+        const text = `${preset?.name || ""} ${style.category || preset?.category || ""} ${source.anim_in_type || ""} ${source.box_brush_style || ""}`.toLowerCase();
+        if (style.captionMotion === "vertical-scroll" || source.scrolling_mode || /滚动歌词|滚词|scrolling|lyrics/.test(text)) return "🎤 多行滚词 / 歌词";
+        if (/剪报|手写|笔刷|打字|typewriter|brush|laser typing/.test(text) || source.fullpage_typewriter || /typewriter|laser|wipe/.test(String(source.anim_in_type || ""))) return "✍️ 剪报 / 手写 / 打字";
+        if (/辉光|霓虹|渐变|3d|光效|holo|neon|glow|gradient/.test(text) || source.ph_halo_mask_enabled || source.ambient_glow_enabled || source.gradient_enabled || source.holographic_enabled) return "✨ 辉光 / 渐变 / 3D";
+        if (style.backgroundEnabled || source.use_box || source.dynamic_box || source.box_brush_style || /胶囊|卡片|底框|贴条|背景|box|capsule/.test(text)) return "🎯 底框 / 胶囊 / 卡片";
+        if (/弹跳|动感|爆贴|pop|bounce|scatter|kinetic|sparkle|orbit/.test(text) || ["pop", "scatter_pop", "free_scatter_orbit", "kinetic_glow_stack"].includes(source.anim_in_type)) return "⚡ 弹跳 / 动感动画";
+        if (style.highlightEnabled === true || source.karaoke_highlight === true || source.highlight_enabled === true || style.keywordMode === true || /逐词|焦点|跟读|karaoke|focus/.test(text)) return "🔥 逐词焦点 / 跟读";
+        return "🧼 基础字幕 / 简洁排版";
+      }
+      let videoKitPreviewTicker = 0;
+      let videoKitPreviewLastPaint = 0;
+      let videoKitPreviewActiveCanvas = null;
+      let videoKitPreviewObserveTimer = 0;
+      let videoKitPreviewScrollHooked = false;
+      function paintVideoKitPresetThumb(canvas, now = performance.now()) {
+        if (!canvas || !window.ReelsCanvasRenderer) return;
+        const index = Number(canvas.dataset.videokitPresetIndex);
+        const preset = index < customPresets.length ? customPresets[index] : presets[index - customPresets.length];
+        if (!preset?.style) return;
+        const ctx = canvas.getContext("2d");
+        const w = canvas.width, h = canvas.height;
+        const renderCanvas = document.createElement("canvas");
+        renderCanvas.width = 1080;
+        renderCanvas.height = 1920;
+        const renderCtx = renderCanvas.getContext("2d");
+        ctx.clearRect(0, 0, w, h);
+        const renderer = new window.ReelsCanvasRenderer(renderCanvas);
+        const sample = "May Emmanuel bless your home";
+        const sampleWords = sample.split(/\s+/u);
+        const words = sampleWords.map((word, wordIndex) => ({ word, start: wordIndex * .48, end: (wordIndex + 1) * .48 }));
+        const source = videoKitStyleForCaption(preset.style, { captionLines: preset.style.captionLines });
+        ensureCaptionFont(source)?.then(() => {
+          if (canvas.isConnected) paintVideoKitPresetThumb(canvas);
+        });
+        const family = String(source.font_family || "Arial").split(",")[0].trim();
+        const style = {...source, font_family: family, pos_x: source.pos_x ?? .5, pos_y: source.pos_y ?? .56};
+        // Keep the hover loop inside the sample subtitle's active interval;
+        // crossing its end briefly exposed an empty/dark frame on some styles.
+        const t = .08 + ((now / 1000) % 2.25);
+        const segment = {text:sample,edited_text:sample,start:0,end:2.4,words};
+        const hasInk = () => {
+          const pixels = renderCtx.getImageData(0, 0, renderCanvas.width, renderCanvas.height).data;
+          for (let i = 3; i < pixels.length; i += 4 * 16) if (pixels[i] > 12) return true;
+          return false;
+        };
+        try {
+          renderCtx.clearRect(0, 0, renderCanvas.width, renderCanvas.height);
+          renderer.renderSubtitle(style, segment, t, renderCanvas.width, renderCanvas.height);
+          if (!hasInk()) {
+            for (const sampleTime of [.36, .82, 1.28, 1.76, 2.22]) {
+              renderCtx.clearRect(0, 0, renderCanvas.width, renderCanvas.height);
+              renderer.renderSubtitle(style, segment, sampleTime, renderCanvas.width, renderCanvas.height);
+              if (hasInk()) break;
+            }
+          }
+          if (!hasInk()) {
+            const readableStyle = { ...style, anim_in_type: "none", anim_out_type: "none", fullpage_typewriter: false, scrolling_mode: false };
+            renderCtx.clearRect(0, 0, renderCanvas.width, renderCanvas.height);
+            renderer.renderSubtitle(readableStyle, segment, 2.22, renderCanvas.width, renderCanvas.height);
+          }
+          ctx.clearRect(0, 0, w, h);
+          ctx.drawImage(renderCanvas, 0, 0, w, h);
+          if (!hasInk()) {
+            ctx.save();
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.font = `700 ${Math.max(13, Math.round(w * .075))}px ${String(source.font_family || "Arial").replace(/[\"']/g, "")}, sans-serif`;
+            ctx.lineJoin = "round";
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = source.color_outline || "#111111";
+            ctx.fillStyle = source.color_text || "#ffffff";
+            const displayLines = ["May Emmanuel", "bless your home"];
+            displayLines.forEach((line, lineIndex) => {
+              const y = h * .5 + (lineIndex - .5) * Math.max(18, Math.round(w * .09));
+              ctx.strokeText(line, w / 2, y, w * .88);
+              ctx.fillText(line, w / 2, y, w * .88);
+            });
+            ctx.restore();
+          }
+        } catch (error) {
+          console.warn("VideoKit 字幕缩略图渲染失败", preset.name, error);
+          ctx.clearRect(0, 0, w, h);
+          ctx.save();
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.font = `700 ${Math.max(13, Math.round(w * .075))}px ${String(source.font_family || "Arial").replace(/[\"']/g, "")}, sans-serif`;
+          ctx.lineJoin = "round";
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = source.color_outline || "#111111";
+          ctx.fillStyle = source.color_text || "#ffffff";
+          ctx.strokeText("May Emmanuel", w / 2, h * .46, w * .88);
+          ctx.fillText("May Emmanuel", w / 2, h * .46, w * .88);
+          ctx.strokeText("bless your home", w / 2, h * .55, w * .88);
+          ctx.fillText("bless your home", w / 2, h * .55, w * .88);
+          ctx.restore();
+        } finally {
+          renderer.dispose?.();
+        }
+      }
+      function observeVideoKitPresetThumbs() {
+        if (!window.ReelsCanvasRenderer) return;
+        const root = $("presetList");
+        const cards = [...(root?.querySelectorAll("canvas.videokit-preset-thumb") || [])];
+        for (const canvas of cards) {
+          if (canvas.closest("details:not([open])")) continue;
+          const rect = canvas.getBoundingClientRect();
+          if (rect.bottom >= 0 && rect.top <= window.innerHeight && canvas.dataset.previewPainted !== "1") {
+            paintVideoKitPresetThumb(canvas, 760);
+            canvas.dataset.previewPainted = "1";
+          }
+          if (canvas.dataset.previewHooks !== "1") {
+            canvas.dataset.previewHooks = "1";
+            canvas.addEventListener("pointerenter", () => {
+              videoKitPreviewActiveCanvas = canvas;
+              if (videoKitPreviewTicker) return;
+              const tick = now => {
+                if (!videoKitPreviewActiveCanvas) { videoKitPreviewTicker = 0; return; }
+                if (now - videoKitPreviewLastPaint >= 220) {
+                  videoKitPreviewLastPaint = now;
+                  paintVideoKitPresetThumb(videoKitPreviewActiveCanvas, now);
+                }
+                videoKitPreviewTicker = requestAnimationFrame(tick);
+              };
+              videoKitPreviewTicker = requestAnimationFrame(tick);
+            });
+            canvas.addEventListener("pointerleave", () => {
+              videoKitPreviewActiveCanvas = null;
+              if (videoKitPreviewTicker) cancelAnimationFrame(videoKitPreviewTicker);
+              videoKitPreviewTicker = 0;
+              paintVideoKitPresetThumb(canvas, 760);
+            });
+          }
+        }
+        if (!videoKitPreviewScrollHooked) {
+          videoKitPreviewScrollHooked = true;
+          document.addEventListener("scroll", event => {
+            if (!root?.contains(event.target) && event.target !== document && event.target !== document.documentElement) return;
+            clearTimeout(videoKitPreviewObserveTimer);
+            videoKitPreviewObserveTimer = setTimeout(() => requestAnimationFrame(observeVideoKitPresetThumbs), 120);
+          }, true);
+          new MutationObserver(() => requestAnimationFrame(observeVideoKitPresetThumbs))
+            .observe(root, {subtree:true,attributes:true,attributeFilter:["open"]});
+        }
+      }
       function renderPresets() {
+        const root=$("presetList");
+        const ancestors=[];
+        for(let node=root;node;node=node.parentElement)ancestors.push([node,node.scrollTop]);
+        const folders=[...root.querySelectorAll("details")].map(node=>node.open);
+
         const customHtml = customPresets.map((p, i) => renderPresetCard(p, i, true)).join("");
+        const favorites = captionPresetFavoriteKeys();
+        const favoriteCustomHtml = customPresets
+          .map((preset, index) => ({ preset, index }))
+          .filter(({ preset }) => favorites.has(captionPresetFavoriteKey(preset, true)))
+          .map(({ preset, index }) => renderPresetCard(preset, index, true)).join("");
+        const favoriteBuiltinHtml = presets
+          .map((preset, index) => ({ preset, index }))
+          .filter(({ preset }) => !hiddenBuiltinCaptionPresetKeys().has(builtinCaptionPresetKey(preset)) && favorites.has(captionPresetFavoriteKey(preset, false)))
+          .map(({ preset, index }) => renderPresetCard(preset, customPresets.length + index, false)).join("");
+        const favoriteHtml = favoriteCustomHtml + favoriteBuiltinHtml;
         const hiddenPresets = hiddenBuiltinCaptionPresetKeys();
+        const seenVisualVariants = new Set();
         const indexedPresets = presets
           .map((preset, index) => ({ preset, index }))
-          .filter(({ preset }) => !hiddenPresets.has(builtinCaptionPresetKey(preset)));
-        const opusPresets = indexedPresets.filter(({ preset }) => preset.category === "Opus 灵感");
-        const opusHtml = opusPresets
-          .map(({ preset, index }) => renderPresetCard(preset, customPresets.length + index, false))
-          .join("");
-        const systemPresets = indexedPresets.filter(({ preset }) => preset.category !== "Opus 灵感");
-        const systemHtml = systemPresets
-          .map(({ preset, index }) => renderPresetCard(preset, customPresets.length + index, false))
-          .join("");
+          .filter(({ preset }) => !hiddenPresets.has(builtinCaptionPresetKey(preset)))
+          .filter(({ preset }) => {
+            const key = videoKitVariantKey(preset);
+            if (seenVisualVariants.has(key)) return false;
+            seenVisualVariants.add(key);
+            return true;
+          });
+        const featureOrder = [
+          "🔥 逐词焦点 / 跟读", "🎯 底框 / 胶囊 / 卡片", "✨ 辉光 / 渐变 / 3D",
+          "⚡ 弹跳 / 动感动画", "✍️ 剪报 / 手写 / 打字", "🎤 多行滚词 / 歌词", "🧼 基础字幕 / 简洁排版",
+        ];
+        const featureGroups = featureOrder
+          .map(category => [category, indexedPresets.filter(({preset}) => captionPresetFeatureCategory(preset) === category)])
+          .filter(([, entries]) => entries.length);
+        const featureHtml = featureGroups.map(([category, entries], categoryIndex) => {
+          const cards = entries.map(({preset,index}) => renderPresetCard(preset,customPresets.length+index,false)).join("");
+          return `<details class="caption-preset-folder" data-videokit-category-index="${categoryIndex}"><summary>${escapeHtml(category)} (${entries.length})</summary><div class="preset-grid">${cards}</div></details>`;
+        }).join("");
+        const allVideoKitPresets = presets.filter(preset => String(preset.category || "").startsWith("VideoKit · "));
         const restoreHiddenHtml = hiddenPresets.size
           ? `<div class="preset-restore-row"><button type="button" class="btn" data-restore-hidden-builtin-presets>恢复已删除预设 (${hiddenPresets.size})</button></div>`
           : "";
+        const featureNav = featureGroups.map(([category], index) => `<button type="button" data-videokit-category="${index}">${escapeHtml(category.replace(/^[^ ]+\s*/, ""))}</button>`).join("");
+        const actionFooter = `<div class="preset-restore-row preset-actions-footer"><button type="button" class="btn" data-open-caption-effect-importer>导入 ASS / JSON</button>${allVideoKitPresets.length ? ` <button type="button" class="btn" data-hide-videokit-pack>删除 VideoKit 整包 (${allVideoKitPresets.length})</button>` : ""}</div>`;
         $("presetList").innerHTML = `
+          ${featureGroups.length ? `<nav class="videokit-category-nav" aria-label="字幕效果特征分类">${featureNav}</nav>` : ""}
           <details class="caption-preset-folder" open>
+            <summary>⭐ 收藏模板 (${(favoriteCustomHtml ? customPresets.filter(preset => favorites.has(captionPresetFavoriteKey(preset, true))).length : 0) + presets.filter(preset => favorites.has(captionPresetFavoriteKey(preset, false))).length})</summary>
+            <div class="preset-grid">${favoriteHtml || '<div class="small" style="grid-column:1/-1;color:var(--muted);padding:8px 4px">点击预设卡片上的 ☆，常用样式会显示在这里。</div>'}</div>
+          </details>
+          <details class="caption-preset-folder">
             <summary>🎨 我的自定义模板 (${customPresets.length})</summary>
             <div class="preset-grid">${customHtml || '<div class="small" style="grid-column:1/-1;color:var(--muted);padding:8px 4px">暂无自定义模板，可在右侧调整属性后点击下方按钮保存。</div>'}</div>
           </details>
-          ${opusPresets.length ? `<details class="caption-preset-folder">
-            <summary>🎬 Opus 风格灵感 (${opusPresets.length})</summary>
-            <div class="preset-grid">${opusHtml}</div>
-          </details>` : ""}
-          <details class="caption-preset-folder">
-            <summary>🌟 精选预设 (${systemPresets.length})</summary>
-            <div class="preset-grid">${systemHtml || '<div class="small" style="grid-column:1/-1;padding:8px 4px">本组预设已删除，可恢复已删除预设。</div>'}</div>
-          </details>
+          ${featureHtml}
           ${restoreHiddenHtml}
+          ${actionFooter}
         `;
+        root.querySelectorAll("details").forEach((node,index)=>{if(index<folders.length)node.open=folders[index];});
+        for(const [node,top] of ancestors)node.scrollTop=top;
+        requestAnimationFrame(observeVideoKitPresetThumbs);
+      }
+      function openCaptionEffectImporter() {
+        const modal = document.createElement('div');
+        modal.className = 'modal-backdrop';
+        modal.innerHTML = `<section class="modal" style="width:min(760px,94vw);max-height:85vh;overflow:auto"><header class="modal-header"><strong>字幕效果库 · 导入 ASS / JSON</strong><button type="button" class="btn" data-close>关闭</button></header><p class="small">导入 ASS/SSA 字幕样式或兼容的 JSON 预设包。导入后可在“我的自定义模板”中选择，编辑器预览与导出沿用同一字幕样式。</p><input type="file" accept=".ass,.ssa,.json,.vkpreset.json,application/json,text/plain" data-file><textarea rows="5" placeholder="也可以粘贴 ASS 或 JSON 内容" data-text style="width:100%;box-sizing:border-box"></textarea><div class="modal-actions"><button type="button" class="btn btn-primary" data-import>解析并导入</button></div><div data-list class="preset-grid"></div></section>`;
+        document.body.append(modal);
+        const close = () => modal.remove();
+        modal.querySelector('[data-close]').onclick = close;
+        modal.addEventListener('click', event => { if (event.target === modal) close(); });
+        modal.querySelector('[data-import]').onclick = async () => {
+          const button = modal.querySelector('[data-import]');
+          const file = modal.querySelector('[data-file]').files?.[0];
+          button.disabled = true;
+          try {
+            const raw = file ? await file.text() : modal.querySelector('[data-text]').value;
+            if (!raw.trim()) throw new Error('请选择效果文件或粘贴效果内容');
+            let presets;
+            if (/^\s*\{|^\s*\[/u.test(raw)) {
+              const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+              if (Array.isArray(parsed)) presets = parsed;
+              else if (Array.isArray(parsed.packs)) presets = parsed.packs.flatMap(pack => Object.entries(pack.presets || {}).map(([name, style]) => ({ name: `${pack.group ? `${pack.group} · ` : ''}${name}`, style })));
+              else presets = parsed.subtitlePresets || parsed.presets || parsed;
+            } else {
+              const rows = [], lines = raw.split(/\r?\n/); let active = false, cols = [];
+              for (const line of lines) {
+                if (/^\[.+\]$/.test(line.trim())) { active = /^\[V4\+?\s*Styles\]$/i.test(line.trim()); continue; }
+                if (!active) continue;
+                if (/^Format:/i.test(line)) { cols = line.slice(7).split(',').map(v => v.trim()); continue; }
+                if (!/^Style:/i.test(line)) continue;
+                const values = line.slice(6).split(','); const style = {};
+                cols.forEach((key, i) => { style[key] = values[i] ?? ''; });
+                rows.push({ name: style.Name || `ASS 样式 ${rows.length + 1}`, style });
+              }
+              presets = rows;
+            }
+            const result = await nativeCall('importCaptionPresetBundle', { presets });
+            await loadCustomPresets();
+            const items = result.imported || [];
+            modal.querySelector('[data-list]').innerHTML = items.map(item => `<div class="preset preset-custom"><span class="captionobject" style="font-family:'${escapeHtml(item.style.fontFamily || 'Arial Black')}';font-weight:${Number(item.style.fontWeight || 800)};color:${escapeHtml(item.style.color || '#fff')};-webkit-text-stroke:${Math.min(4, Number(item.style.stroke || 0))}px ${escapeHtml(item.style.strokeColor || '#000')};text-shadow:${Number(item.style.shadow || 0) ? '0 2px 4px #000' : 'none'};background:${item.style.backgroundEnabled ? escapeHtml(item.style.background || '#111') : 'transparent'};padding:4px 8px;border-radius:${Number(item.style.radius || 0)}px">Amazing Story</span><span class="small ellipsis">${escapeHtml(item.name)}</span></div>`).join('') || '<p class="small">没有可导入的新效果。</p>';
+            toast(`已导入 ${result.added || 0} 款字幕效果`);
+          } catch (error) { toast(`导入失败：${error.message}`); }
+          finally { button.disabled = false; }
+        };
       }
       async function loadCustomPresets() {
         try {
+          const stored=await nativeCall("captionPresetFavorites");
+          const legacy=[...captionPresetFavoriteKeys()];
+          durableCaptionFavorites=[...new Set([...stored,...legacy])];
+          if(durableCaptionFavorites.length!==stored.length)await nativeCall("captionPresetFavorites",durableCaptionFavorites);
+
           customPresets = (await nativeCall("customCaptionPresets")) || [];
           localStorage.setItem(
             "clipassistant_custom_caption_presets",
@@ -623,6 +919,8 @@ function renderIssues() {
           $("highlightColor").value = s.highlight || "#ffd21f";
           $("highlightEnabled").checked = s.highlightEnabled !== false;
           syncCaptionMotionControls(s);
+          const captionAnimation = $("captionVideoKitAnimation");
+          if (captionAnimation) captionAnimation.value = s.captionVideoKitAnimation ?? s.sourceVideoKitStyle?.anim_in_type ?? "none";
           $("strokeColor").value = s.strokeColor || "#000000";
           $("stroke").value = s.stroke || 0;
           $("strokeOut").textContent = s.stroke || 0;

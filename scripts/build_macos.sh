@@ -2,6 +2,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -x "$ROOT/.venv/bin/python" ]]; then
+  source "$ROOT/scripts/macos_environment.sh"
+fi
 BUILD="$ROOT/.build/macos"
 WORK="$BUILD/work"
 DIST="$BUILD/dist"
@@ -12,7 +15,10 @@ ENGINE_EDITOR="$ENGINE/Modules/剪辑助手/剪辑界面"
 ENGINE_MEDIA="$ENGINE/Modules/剪辑助手/media"
 TIMESTAMP="${CLIPASSIST_RELEASE_TIMESTAMP:-$(TZ=Pacific/Auckland date +%Y%m%d-%H%M%S)}"
 MACOS_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$ROOT/configs/macos-release.json")"
-SOURCE_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+SOURCE_COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
+if [[ -z "$SOURCE_COMMIT" ]]; then
+  SOURCE_COMMIT="uncommitted-source"
+fi
 SHOTCUT_VERSION="26.11.15"
 SHOTCUT_SHA256="664c6ea4195d58dbf3fd43f3d74ae46d59b6310f9ac628d5e70a8e2786a4f80b"
 DEEPFILTERNET_COMMIT="978576aa8400552a4ce9730838c635aa30db5e61"
@@ -26,10 +32,18 @@ if [[ ! "$TIMESTAMP" =~ ^[0-9]{8}-[0-9]{6}$ ]]; then
   exit 2
 fi
 
-PYTHON="$(command -v python)"
+PYTHON="${CLIPASS_PYTHON:-}"
+if [[ -z "$PYTHON" ]]; then
+  PYTHON="$(command -v python || true)"
+fi
+if [[ -z "$PYTHON" ]]; then
+  echo "Python 3.14 is required. Set CLIPASS_PYTHON to its executable." >&2
+  exit 2
+fi
 NODE="$(command -v node)"
-if [[ "$("$PYTHON" -c 'import platform; print(platform.python_version())')" != "3.14.10" ]]; then
-  echo "The macOS package requires Python 3.14.10." >&2
+PYTHON_VERSION="$("$PYTHON" -c 'import platform; print(platform.python_version())')"
+if [[ "$PYTHON_VERSION" != "3.14.10" && "$PYTHON_VERSION" != "3.14.11" ]]; then
+  echo "The macOS package requires Python 3.14.10 or 3.14.11 (got $PYTHON_VERSION)." >&2
   exit 2
 fi
 if [[ "$("$NODE" -p 'process.versions.node')" != "22.23.5" || "$("$NODE" -p 'process.versions.undici')" != "6.29.1" ]]; then
@@ -159,6 +173,8 @@ codesign -f -s - "$ENGINE/runtime/apple-model-helper"
 xcrun swiftc -parse-as-library -O -target arm64-apple-macosx15.0 "$ROOT/macos/MediaProbeHelper.swift" -o "$ENGINE/runtime/media-probe-helper"
 codesign -f -s - "$ENGINE/runtime/media-probe-helper"
 xcrun swiftc -parse-as-library -O -target arm64-apple-macosx15.0 "$ROOT/macos/TrackPreviewHelper.swift" -o "$ENGINE/runtime/track-preview-helper"
+xcrun swiftc -parse-as-library -O -target arm64-apple-macosx15.0 "$ROOT/macos/CaptionCompositeHelper.swift" -o "$ENGINE/runtime/caption-composite-helper"
+codesign -f -s - "$ENGINE/runtime/caption-composite-helper"
 codesign -f -s - "$ENGINE/runtime/track-preview-helper"
 
 mkdir -p "$ENGINE_EDITOR/src"
@@ -202,7 +218,10 @@ cp "$ROOT/README.md" "$ENGINE/README.md"
 cp "$DFN_SOURCE/LICENSE" "$ENGINE/LICENSE-DeepFilterNet.txt"
 cp "$DFN_SOURCE/LICENSE-MIT" "$ENGINE/LICENSE-DeepFilterNet-MIT.txt"
 cp "$DFN_SOURCE/LICENSE-APACHE" "$ENGINE/LICENSE-DeepFilterNet-APACHE.txt"
-cp -R "$ROOT/resources/matting_models" "$PACKAGE_RESOURCES/matting_models"
+mkdir -p "$PACKAGE_RESOURCES/matting_models"
+for model in "$ROOT/resources/matting_models"/*.onnx "$ROOT/resources/matting_models"/*LICENSE* "$ROOT/resources/matting_models"/*ATTRIBUTION*; do
+  [[ -f "$model" ]] && cp "$model" "$PACKAGE_RESOURCES/matting_models/"
+done
 cp "$ROOT/resources/editor-runtime/assets/models/std.rnnn" "$PACKAGE_RESOURCES/std.rnnn"
 cp "$ROOT/resources/editor-runtime/assets/models/face_landmarker.task" "$PACKAGE_RESOURCES/face_landmarker.task"
 cp "$ROOT/resources/ffmpeg/LICENSE.txt" "$PACKAGE_RESOURCES/ffmpeg/LICENSE.txt"
@@ -236,7 +255,7 @@ sips -z 512 512 "$ROOT/assets/剪辑助手图标-1024.png" --out "$ICONSET/icon_
 sips -z 1024 1024 "$ROOT/assets/剪辑助手图标-1024.png" --out "$ICONSET/icon_512x512@2x.png" >/dev/null
 iconutil -c icns "$ICONSET" -o "$WORK/ClipAssistant.icns"
 
-"$PYTHON" -m PyInstaller --noconfirm --clean --onedir --windowed \
+"$PYTHON" "$ROOT/scripts/pyinstaller_macos.py" --noconfirm --clean --onedir --windowed \
   --name '剪辑助手' --icon "$WORK/ClipAssistant.icns" \
   --osx-bundle-identifier org.clipassistant.desktop \
   --collect-all tkinterdnd2 --collect-all yt_dlp --collect-all gdown \
@@ -256,6 +275,8 @@ if [[ ! -d "$APP" ]]; then
   echo "PyInstaller did not produce the macOS application bundle." >&2
   exit 1
 fi
+"$PYTHON" "$ROOT/scripts/prune_macos_runtime.py" "$APP"
+"$PYTHON" "$ROOT/scripts/audit_macos_binary_types.py" "$APP/Contents" --output "$BUILD/binary-audit.json"
 plutil -replace LSMinimumSystemVersion -string 15.0 "$APP/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$MACOS_VERSION" "$APP/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "${TIMESTAMP:0:4}.${TIMESTAMP:4:2}.${TIMESTAMP:6:2}" "$APP/Contents/Info.plist"
@@ -272,13 +293,14 @@ cat > "$APP/Contents/Resources/版本清单.json" <<EOF
 {
   "version": "ClipAssistant-macos-$MACOS_VERSION",
   "sourceCommit": "$SOURCE_COMMIT",
+  "sourceRevisionType": "$(if [[ "$SOURCE_COMMIT" == "uncommitted-source" ]]; then printf 'workspace-snapshot'; else printf 'git-commit'; fi)",
   "sourceProfile": "macos-original-playback",
   "sourceManifest": "source-manifest.json",
   "createdAtPacificAuckland": "$(TZ=Pacific/Auckland date '+%Y-%m-%d %H:%M:%S %z')",
   "architecture": "arm64",
   "xcode": "$XCODE_VERSION",
   "macOSSDK": "$SDK_VERSION",
-  "python": "3.14.10",
+  "python": "$PYTHON_VERSION",
   "node": "v22.23.5",
   "undici": "6.29.1",
   "shotcutMediaRuntime": "$SHOTCUT_VERSION",
@@ -295,7 +317,6 @@ EOF
 # Ad-hoc signing protects bundle integrity but is not Developer ID signing or
 # notarization. A public release must disclose this until signing credentials
 # are configured for the project.
-"$PYTHON" "$ROOT/scripts/prune_macos_runtime.py" "$APP"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 "$PYTHON" "$ROOT/scripts/macos_source_manifest.py" verify --app "$APP"
@@ -303,7 +324,7 @@ cp "$APP/Contents/Resources/source-manifest.json" "$OUTPUT/source-manifest-$TIME
 
 # Resources are sealed as data, so bundle verification alone misses invalid
 # signatures on the embedded editor's executables.
-for component in runtime/node/node runtime/keychain-helper runtime/track-preview-helper Modules/剪辑助手/media/{whisper-cli/whisper-cli,deep-filter,ffmpeg-text}; do
+for component in runtime/node/node runtime/keychain-helper runtime/track-preview-helper runtime/caption-composite-helper Modules/剪辑助手/media/{whisper-cli/whisper-cli,deep-filter,ffmpeg-text}; do
   codesign --verify --strict "$APP/Contents/Resources/剪辑助手内核/$component"
 done
 for tool in ffmpeg ffprobe; do
@@ -322,7 +343,7 @@ cp "$SMOKE_ROOT/self-test.txt" "$OUTPUT/source-build-self-test-$TIMESTAMP.txt"
 python_version="$($PYTHON --version 2>&1)"
 node_version="$("$APP/Contents/Resources/剪辑助手内核/runtime/node/node" --version)"
 undici_version="$("$APP/Contents/Resources/剪辑助手内核/runtime/node/node" -p 'process.versions.undici')"
-[[ "$python_version" == "Python 3.14.10" ]]
+[[ "$python_version" == "Python $PYTHON_VERSION" ]]
 [[ "$node_version" == "v22.23.5" ]]
 [[ "$undici_version" == "6.29.1" ]]
 

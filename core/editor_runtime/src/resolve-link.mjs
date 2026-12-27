@@ -23,21 +23,7 @@ export function bundledTitleSettingPath() {
 }
 
 export function resolveTitleDirectories() {
-  if (process.platform === "win32") {
-    const appdata = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
-    return [
-      path.join(
-        appdata,
-        "Blackmagic Design",
-        "DaVinci Resolve",
-        "Support",
-        "Fusion",
-        "Templates",
-        "Edit",
-        "Titles",
-      ),
-    ];
-  }
+  ;
   const home = os.homedir();
   return [
     path.join(
@@ -67,20 +53,7 @@ export function resolveTitleDirectories() {
 }
 
 export function resolveScriptDirectories() {
-  if (process.platform === "win32") {
-    const appdata = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
-    return [
-      path.join(
-        appdata,
-        "Blackmagic Design",
-        "DaVinci Resolve",
-        "Support",
-        "Fusion",
-        "Scripts",
-        "Utility",
-      ),
-    ];
-  }
+  ;
   const home = os.homedir();
   return [
     path.join(
@@ -146,10 +119,9 @@ export function sampleHasCjk(text) {
 
 export function pickResolveFont(family, sampleText, platform = process.platform) {
   if (sampleHasCjk(sampleText)) {
-    return platform === "win32" ? "Microsoft YaHei" : "PingFang SC";
+    return "PingFang SC";
   }
   const name = String(family || "Arial").trim() || "Arial";
-  if (platform === "win32" && /helvetica/i.test(name)) return "Arial";
   return name;
 }
 

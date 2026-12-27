@@ -3,7 +3,7 @@ function registerFontFace(font) {
         if (!font?.url || !key || registeredFontPaths.has(key)) return;
         registeredFontPaths.add(key);
         const style = document.createElement("style");
-        style.textContent = `@font-face{font-family:'${String(font.family || "").replace(/'/g, "\\'")}';src:url('${font.url}')}`;
+        style.textContent = `@font-face{font-family:'${String(font.family || "").replace(/'/g, "\\'")}';src:url('${font.url}');font-weight:${Number(font.weight || 400)};font-style:${font.style === "italic" ? "italic" : "normal"}}`;
         document.head.appendChild(style);
       }
       function applyFontToSelection(font) {
@@ -1002,6 +1002,7 @@ function registerFontFace(font) {
         modal.classList.remove("on");
       }, true);
       $("cancelExport").onclick = async () => {
+        if (window.captionExportController) { window.captionExportController.abort(new DOMException("已取消导出","AbortError")); return; }
         if (state.exportPreparing) {
           toast("导出任务正在准备，准备完成后才能取消");
           return;
@@ -1009,7 +1010,9 @@ function registerFontFace(font) {
         if (state.exportJobId) {
           try {
             await nativeCall("cancelExport", state.exportJobId);
-          } catch {}
+          } catch(error) {
+            if(error.code!=='EXPORT_JOB_NOT_FOUND'){toast('取消导出尚未确认，请重试：'+error.message);return;}
+          }
           state.exportJobId = "";
           state.exportBackend = "";
           state.exportProjectId = "";

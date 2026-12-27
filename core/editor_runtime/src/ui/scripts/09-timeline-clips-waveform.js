@@ -21,11 +21,11 @@ function assignOverlapLanes(items = []) {
         }
         return { lanes, laneCount: Math.max(1, laneEnds.length) };
       }
-      function clipGeometryStyle(clip, lane = 0, laneCount = 1) {
+      function clipGeometryStyle(clip, lane = 0, laneCount = 1, minimumWidth = 4) {
         const start = Number(clip.start || 0);
         const end = Math.max(start, Number(clip.end || start));
         const layered = laneCount > 1 ? `top:${3 + lane * 27}px;height:24px;` : "";
-        return `left:${start * state.zoom}px;width:${Math.max(4, (end - start) * state.zoom)}px;${layered}`;
+        return `left:${start * state.zoom}px;width:${Math.max(minimumWidth, (end - start) * state.zoom)}px;${layered}`;
       }
       function playheadPinX(scroll) {
         const width = Math.max(1, scroll.clientWidth);
@@ -136,7 +136,7 @@ function assignOverlapLanes(items = []) {
           ? `<span class="solo-kept-mark" style="position:absolute;left:0;top:0;bottom:0;width:2px;background:#4ade80;border-radius:1px;z-index:2"></span>`
           : "";
         const durationMark = ["videolayer", "image"].includes(type) ? clipDurationMarkup(c) : "";
-        return `<div class="clip ${escapeHtml(visualType)}${issueClass}${actionClass}${narrow} ${isSelected(type, c.id) ? "selected" : ""}" data-type="${escapeHtml(type)}" data-id="${escapeHtml(c.id)}" data-track-id="${escapeHtml(c.trackId || (type === "review" ? "review" : type))}"${type === "review" ? "" : ` title="${escapeHtml(displayText)}"`} style="${clipGeometryStyle(c, lane, laneCount)}"><i class="trim-handle start" data-trim="start"></i>${soloMark}${inner}${durationMark}${replace}<i class="trim-handle end" data-trim="end"></i></div>`;
+        return `<div class="clip ${escapeHtml(visualType)}${issueClass}${actionClass}${narrow} ${isSelected(type, c.id) ? "selected" : ""}" data-type="${escapeHtml(type)}" data-id="${escapeHtml(c.id)}" data-track-id="${escapeHtml(c.trackId || (type === "review" ? "review" : type))}"${type === "review" ? "" : ` title="${escapeHtml(displayText)}"`} style="${clipGeometryStyle(c, lane, laneCount, type === "review" && c.type === "missing" ? 12 : 4)}"><i class="trim-handle start" data-trim="start"></i>${soloMark}${inner}${durationMark}${replace}<i class="trim-handle end" data-trim="end"></i></div>`;
       }
       const waveformViewportCache = new WeakMap();
       function waveformViewportCovered(canvas, left, right, height, scrollOnly) {

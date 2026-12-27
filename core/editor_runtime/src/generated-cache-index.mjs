@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-export const GENERATED_CACHE_DIRS=['previews','temp','transcript-cache','whisper-review-cache','uploads'];
+export const GENERATED_CACHE_DIRS=['previews','temp','transcript-cache','whisper-review-cache','uploads','cache/portrait-repair'];
 export function insidePath(parent,child){const rel=path.relative(path.resolve(parent),path.resolve(child));return !!rel&&!rel.startsWith('..'+path.sep)&&rel!=='..'&&!path.isAbsolute(rel);}
 export function isGeneratedCachePath(root,file){return typeof file==='string'&&path.isAbsolute(file)&&GENERATED_CACHE_DIRS.some(dir=>insidePath(path.join(root,dir),file));}
 export function cacheIndexPath(root,file){return path.join(root,'generated-cache-index',crypto.createHash('sha256').update(path.resolve(file)).digest('hex')+'.json');}

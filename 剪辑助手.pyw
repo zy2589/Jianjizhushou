@@ -4,6 +4,11 @@ import sys
 # Keep development launches from scattering __pycache__ folders in the project.
 sys.dont_write_bytecode = True
 
+if "--skin-retouch-worker" in sys.argv:
+    from core.skin_retouch import main
+    main(sys.argv[sys.argv.index("--skin-retouch-worker") + 1:])
+    raise SystemExit(0)
+
 from core.ui import ClipAssistant
 
 

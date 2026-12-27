@@ -1,3 +1,7 @@
+import {liveCaptionPipe} from './media/render.mjs';
+import {packCaptionFrames} from './media/caption-apng.mjs';
+import {createCaptionFrameEncoder} from './media/caption-frame-encoder.mjs';
+import {portraitRepairSupport,startPortraitRepair,portraitRepairStatus,cancelPortraitRepair} from './portrait-repair.mjs';
 import {hasActiveSpeechWork} from "./whisper.mjs";
 import {projectSpeechSettings} from "./project-speech-policy.mjs";
 import {mediaBinary} from './media/core.mjs';
@@ -14,7 +18,7 @@ import { renderTimelineStill } from './media/render.mjs';
 import { recommendedExportBitrate } from './export-bitrate.mjs';
 import { defaultDownloadsDirectory } from './platform.mjs';
 import { scanSafeCache, cleanSafeCache, notifyCacheActivity } from './cache-service.mjs';
-import { authorizeRequest, contentSecurityPolicy, addScriptNonce, validateRequestFraming, sanitizeUploadName, assertNotSecret, writeRaster } from './security.mjs';
+import { editorSessionCookie, authorizeRequest, contentSecurityPolicy, addScriptNonce, validateRequestFraming, sanitizeUploadName, assertNotSecret, writeRaster } from './security.mjs';
 import { sanitizePresetStyle, sanitizeSvgPaint } from './preset-safety.mjs';
 import { renderGradePreview } from './media/render.mjs';
 import fs from "node:fs";
@@ -173,6 +177,7 @@ let pendingDrops = [];
 let dropIntent = { target: "media", time: 0, updatedAt: 0 };
 const uploadSecret = crypto.randomUUID();
 const sessionToken = process.env.CLIPASSIST_SESSION_TOKEN || crypto.randomBytes(32).toString('hex');
+const captionStreams = new Map();
 const rasterDirectories = new Map();
 const autoExportPathReservations = new Map();
 const mediaAnalysisJobs = new Map();
@@ -479,6 +484,65 @@ function startAssetServer() {
       response.setHeader('Referrer-Policy', 'no-referrer');
       response.setHeader('Content-Security-Policy', contentSecurityPolicy(scriptNonce));
       const requestUrl = authorized.url;
+      const packets=/^\/caption-packets\/([a-f0-9-]{36})$/.exec(requestUrl.pathname);
+      if(request.method==="POST" && packets){
+        const dir=path.join(supportRoot(),"temp","caption-raster-"+packets[1]);
+        const count=Number(request.headers["x-frame-count"]), length=Number(request.headers["content-length"]);
+        if(!rasterDirectories.has(dir) || !Number.isInteger(count) || count<1 || count>12 || !Number.isSafeInteger(length) || length>128*1024*1024){
+          response.writeHead(400);response.end();return;
+        }
+        (async()=>{
+          const chunks=[];for await(const chunk of request)chunks.push(chunk);
+          const data=Buffer.concat(chunks);let pos=count*4;
+          const file=path.join(dir,"frames.bin");
+          const fd=fs.openSync(file,fs.constants.O_NOFOLLOW|fs.constants.O_CREAT|fs.constants.O_APPEND|fs.constants.O_WRONLY,0o600);
+          try{
+            const offsets=[],base=fs.fstatSync(fd).size;
+            for(let i=0;i<count;i++){
+              offsets.push(base+pos-count*4);
+              const size=data.readUInt32LE(i*4);
+              if(size<33 || data.readUInt32BE(pos)!==0x89504e47)throw Error("invalid PNG");
+              pos+=size;
+            }
+            if(pos!==data.length)throw Error("invalid size");
+            fs.writeFileSync(fd,data.subarray(count*4));
+            response.end(JSON.stringify(offsets));
+          }finally{fs.closeSync(fd);}
+        })().catch(()=>{response.writeHead(400);response.end();});
+        return;
+      }
+      const live = /^\/live-caption\/([a-f0-9-]{36})\/(\d+|end)$/.exec(requestUrl.pathname);
+      if (request.method === "POST" && live) {
+        const pipe = liveCaptionPipe(live[1]);
+        if (!pipe) {response.writeHead(409);response.end();return;}
+        (async()=>{
+          if(live[2]==="end"){pipe.end();return;}
+          if(Number(request.headers["content-length"])!==pipe.bytes || pipe.receiving)throw Error("Invalid caption frame");
+          pipe.receiving=true;
+          try {
+            const chunks=[];
+            for await(const chunk of request)chunks.push(chunk);
+            await pipe.send(Buffer.concat(chunks),Number(live[2]));
+          } finally {pipe.receiving=false;}
+        })().then(()=>response.writeHead(204),()=>response.writeHead(400)).finally(()=>response.end());
+        return;
+      }
+      const frameRoute = /^\/caption-frame\/([a-f0-9-]+)\/(\d+)$/.exec(requestUrl.pathname);
+      if (request.method === 'POST' && frameRoute) {
+        const session = captionStreams.get(frameRoute[1]);
+        if (!session || session.busy || Number(request.headers['content-length']) !== session.bytes) {
+          response.writeHead(409); response.end(); return;
+        }
+        session.busy = true;
+        session.timer.refresh();
+        (async () => {
+          const chunks = [];
+          for await (const chunk of request) chunks.push(chunk);
+          await session.encoder.send(Buffer.concat(chunks), Number(frameRoute[2]));
+          response.writeHead(204);
+        })().catch(() => response.writeHead(400)).finally(() => { session.busy = false; response.end(); });
+        return;
+      }
       if (
         request.method === "PUT" &&
         requestUrl.pathname === `/upload/${uploadSecret}`
@@ -542,7 +606,7 @@ function startAssetServer() {
         // HttpOnly, same-site cookie; all later requests still pass the same
         // constant-time session-token check in authorizeRequest().
         if (request.headers["x-editor-session"] === sessionToken) {
-          response.setHeader("Set-Cookie", `clipassistant-session=${sessionToken}; HttpOnly; SameSite=Strict; Path=/; Max-Age=3600`);
+          response.setHeader("Set-Cookie", editorSessionCookie(sessionToken));
         }
         response.writeHead(200);
         try {
@@ -652,8 +716,13 @@ window.ClipAssistantPresetSafety = {sanitizePresetStyle: ${sanitizePresetStyle.t
 (() => {
   ${fs.readFileSync(path.join(currentDir,"large-json-codec.mjs"),"utf8").replace(/^export /gm, "")}
   const rpc = async (name, args) => {
+    const controller = new AbortController();
+    const timeoutMs = /^(?:startScriptAnalysis|scriptAnalysisStatus|cancelScriptAnalysis|startExport|exportStatus|cancelExport|startPortraitRepair|portraitRepairStatus|cancelPortraitRepair|ping)$/.test(name) ? 30000
+      : /^(?:oneClickEditPlan|reviewScriptIssues|applyDenoiseTrack|smartFinish)/.test(name) ? 600000 : 180000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
     const response = await fetch('/rpc/' + encodeURIComponent(String(name)), {
-      method: 'POST',
+      method: 'POST', signal: controller.signal,
       headers: {'Content-Type':'application/json'},
       body: new Blob([...bufferedJsonChunks(args || [])], {type:"application/json"})
     });
@@ -665,6 +734,10 @@ window.ClipAssistantPresetSafety = {sanitizePresetStyle: ${sanitizePresetStyle.t
     } catch(error) {data={ok:false,error:{message:'本机功能返回无效数据：'+error.message}};}
     if (!response.ok && data?.ok !== false) return {ok:false,error:{message:'本机功能调用失败'}};
     return data;
+    } catch(error) {
+      if(controller.signal.aborted)throw new Error('本机功能 '+name+' 响应超时，请重试');
+      throw error;
+    } finally { clearTimeout(timer); }
   };
   window.__desktopRequests = new Map();
   window.__desktopCall = (type, payload = null, timeoutMs = 15000) => new Promise((resolve, reject) => {
@@ -676,6 +749,7 @@ window.ClipAssistantPresetSafety = {sanitizePresetStyle: ${sanitizePresetStyle.t
   });
   window.chrome?.webview?.addEventListener('message', async event => {
     const message = event.data;
+    if (message?.type === 'projectsChanged') { void window.__refreshProjectHome?.(); return; }
     if (message?.type === 'resumeEditing') { document.body.inert = false; return; }
     if (message?.type === 'prepareClose') {
       document.body.inert = true;
@@ -694,8 +768,14 @@ window.ClipAssistantPresetSafety = {sanitizePresetStyle: ${sanitizePresetStyle.t
   window.native = new Proxy({}, {
     get(_target, prop) {
       if (prop === 'then') return undefined;
+      if (prop === 'relinkOpenProjectsInFolder' && window.chrome?.webview) return async (input) => {
+        try {
+          const {value: folder} = await window.__desktopCall('chooseRelinkFolder', null, 600000);
+          return folder ? await rpc(prop, [{...input, selectedFolder: folder}]) : {ok:true,value:null};
+        } catch (error) { return {ok:false,error:{message:error.message}}; }
+      };
       if (prop === 'resolveDroppedFilePaths') return async () => { try { return {ok:true,value:await window.__desktopCall('droppedFiles')}; } catch(error) { return {ok:false,error:{message:error.message}}; } };
-      if (${isWindows ? "true" : "false"} && ["startExport", "exportStatus", "cancelExport"].includes(String(prop)) && window.chrome?.webview && window.ClipAssistantMlt) {
+      if (${"false"} && ["startExport", "exportStatus", "cancelExport"].includes(String(prop)) && window.chrome?.webview && window.ClipAssistantMlt) {
         return async (...args) => {
           if (prop === "startExport") {
             const compiled = window.ClipAssistantMlt.compile(args[0] || {});
@@ -717,7 +797,7 @@ window.ClipAssistantPresetSafety = {sanitizePresetStyle: ${sanitizePresetStyle.t
       return (...args) => rpc(prop, args);
     }
   });
-  if (${isWindows ? "true" : "false"}) {
+  if (${"false"}) {
     document.documentElement.dataset.platform = 'windows';
     const retitle = () => {
       document.querySelectorAll('[title]').forEach((el) => {
@@ -849,7 +929,7 @@ function rehydrateMedia(
 ) {
   // Preserve old projects: prefer the original path but fall back to the old
   // project-local media copy when the original was moved or removed.
-  const sourcePath = [item?.originalPath, item?.path].find(
+  const sourcePath = (item?.portraitRepair ? [item?.path,item?.portraitRepair?.originalPath,item?.originalPath] : [item?.originalPath,item?.path]).find(
     (candidate) => candidate && fs.existsSync(candidate),
   ) || item?.originalPath || item?.path;
   if (!sourcePath || !fs.existsSync(sourcePath))
@@ -857,6 +937,10 @@ function rehydrateMedia(
       ? { ...item, missing: true, url: "", previewUrl: "", previewPath: "", proxyUrl: "", proxyPath: "", playbackAudioUrl: "", playbackAudioPath: "" }
       : item;
   if (sourcePath !== item.path) item = { ...item, path: sourcePath };
+  if(item.portraitRepair){
+    const original=item.portraitRepair.originalPath;
+    item={...item,portraitRepair:{...item.portraitRepair,originalUrl:original&&fs.existsSync(original)?registerAsset(original).url:'',needsRebuild:item.path===original}};
+  }
   const registered = registerAsset(item.path);
   if (kind === "video" || kind === "audio") {
     const previewPath =
@@ -1664,6 +1748,10 @@ function sidebarPanelSettings(input) {
 
 const consolidationProgress = new Map();
 nativeMethods = {
+  portraitRepairSupport: safe(()=>portraitRepairSupport()),
+  startPortraitRepair: safe(input=>{assertNotSecret(String(input?.inputPath||''),supportRoot());return startPortraitRepair(input);}),
+  portraitRepairStatus: safe(id=>{const status=portraitRepairStatus(id);return {...status,result:status.result?{...status.result,url:registerAsset(status.result.path).url,originalUrl:registerAsset(status.inputPath).url}:null};}),
+  cancelPortraitRepair: safe(id=>cancelPortraitRepair(id)),
   loadExportPreferences: safe(() => exportPreferencesStore(supportRoot()).load()),
   saveExportPreferences: safe(input => exportPreferencesStore(supportRoot()).save(input)),
   loadSidebarPanels: safe(() => sidebarPanelSettings()),
@@ -1848,6 +1936,48 @@ nativeMethods = {
       }
       results.push(row);
     }
+    return {results};
+  }),
+  relinkOpenProjectsInFolder: safe(async (input = {}) => {
+    const folder = String(input.selectedFolder || "") || await chooseFolder();
+    if (!folder) return null;
+    const requested = (input.projects || []).flatMap(project =>
+      (project.assets || []).map(asset => ({
+        ...asset,
+        projectId: String(project.projectId || ""),
+        projectName: String(project.projectName || ""),
+      })).filter(asset => asset.projectId && asset.path),
+    );
+    if (!requested.length) return {results: []};
+    const matches = await searchRelinkFolder(folder, requested);
+    const results = await Promise.all(matches.map(async match => {
+      const asset = match.asset;
+      const row = {
+        projectId: asset.projectId,
+        projectName: asset.projectName,
+        oldPath: asset.path,
+        name: match.name,
+        status: match.status,
+        matchMethod: match.matchMethod,
+      };
+      if (match.status !== "matched") return row;
+      try {
+        assertNotSecret(match.path, supportRoot());
+        const kind = asset.kind || "video";
+        if (mediaKindForPath(match.path) !== kind) throw new Error("素材类型不一致");
+        let metadata = {};
+        if (["video", "audio"].includes(kind)) {
+          metadata = await probeMediaAsync(match.path);
+          if (!(Number(metadata.duration) > 0) || (kind === "video" ? !metadata.videoCodec : !metadata.audioCodec))
+            throw new Error("素材无法读取");
+        }
+        row.replacement = {...await importedAsset(asset.projectId, match.path, kind), ...metadata, replacementValidated: true};
+      } catch (error) {
+        row.status = "invalid";
+        row.error = error.message;
+      }
+      return row;
+    }));
     return {results};
   }),
   relinkAsset: safe(async (input = {}) => {
@@ -2229,9 +2359,55 @@ nativeMethods = {
       await renderLutPreviewFrame(input.path, input.time, input.lutPath),
     ),
   ),
+  captionPresetFavorites: safe((values) => {
+    const file=path.join(supportRoot(),"caption-preset-favorites.json");
+    if(values === undefined) {
+      try { return JSON.parse(fs.readFileSync(file,"utf8")); } catch(error) { if(error.code==="ENOENT")return [];throw error; }
+    }
+    if(!Array.isArray(values) || values.length>10000 || values.some(v=>typeof v!=="string" || v.length>512))throw Error("收藏数据无效");
+    fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
+    const temporary=file+"."+crypto.randomUUID()+".tmp";
+    try {fs.writeFileSync(temporary,JSON.stringify([...new Set(values)]),{mode:0o600});fs.renameSync(temporary,file);}
+    finally {fs.rmSync(temporary,{force:true});}
+    return values;
+  }),
   customCaptionPresets: safe(() => customCaptionPresets()),
   saveCaptionPreset: safe((input) => saveCaptionPreset(input || {})),
   deleteCaptionPreset: safe((input = {}) => deleteCaptionPreset(input.id)),
+  discardCaptionPackets: safe(directory => {
+    if (rasterDirectories.get(directory) === fs.realpathSync(directory))
+      fs.rmSync(path.join(directory,'frames.bin'),{force:true});
+  }),
+  packCaptionOverlay: safe(({directory,samples,blank}) => {
+    const known=rasterDirectories.get(directory);
+    if(!known || fs.realpathSync(directory)!==known || !Array.isArray(samples) || !samples.length ||
+      samples.some(x=>!Number.isSafeInteger(x.offset) || x.offset<0 || !Number.isInteger(x.size) || x.size<33 || x.size>128*1024*1024 || !Number.isFinite(x.start) || !Number.isFinite(x.end) || x.end<=x.start))
+      throw Error('字幕帧索引无效');
+    const blankPath=writeRaster({directory,name:'blank-'+crypto.randomUUID()+'.png',dataUrl:blank},rasterDirectories);
+    return packCaptionFrames(known,samples,fs.readFileSync(blankPath));
+  }),
+  openCaptionStream: safe(({width,height,fps}) => {
+    if (![width,height].every(n => Number.isInteger(n) && n > 0 && n <= 4096) || captionStreams.size >= 4)
+      throw Error('字幕管道资源不足');
+    const id = crypto.randomUUID();
+    const directory = path.join(supportRoot(), 'temp', 'caption-raster-' + id);
+    fs.mkdirSync(directory, {recursive:true, mode:0o700});
+    const encoder = createCaptionFrameEncoder({binary:mediaBinary('ffmpeg'),directory,width,height,fps});
+    const timer = setTimeout(() => {
+      captionStreams.delete(id);
+      encoder.cancel().catch(() => {});
+    }, 120000);
+    timer.unref();
+    captionStreams.set(id,{encoder,bytes:width*height*4,timer});
+    return {id,directory};
+  }),
+  closeCaptionStream: safe(async (id, cancel) => {
+    const session = captionStreams.get(id);
+    if (!session) return;
+    clearTimeout(session.timer);
+    try { return cancel ? await session.encoder.cancel() : await session.encoder.finish(); }
+    finally { captionStreams.delete(id); }
+  }),
   createCaptionRasterDir: safe(() => {
     const directory = path.join(supportRoot(), "temp", `caption-raster-${crypto.randomUUID()}`);
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -2247,8 +2423,8 @@ nativeMethods = {
     return writeRaster(input, rasterDirectories);
   }),
   fontCatalog: safe((query) => fontCatalog(query)),
-  installFont: safe(async (id) => {
-    const font = await installFont(id);
+  installFont: safe(async (id, variant) => {
+    const font = await installFont(id, variant);
     return { ...font, ...registerAsset(font.path) };
   }),
   openProject: safe(async () => {
@@ -2291,6 +2467,7 @@ let quitting = false;
 function requestExit() {
   if (quitting) return;
   quitting = true;
+  for (const session of captionStreams.values()) session.encoder.cancel().catch(() => {});
   mediaTaskScheduler.shutdown();
   try { assetServer?.closeAllConnections?.(); } catch {}
   try { assetServer?.close?.(); } catch {}

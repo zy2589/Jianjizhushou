@@ -5,7 +5,7 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { spawn, spawnSync, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { CAPTION_WORD_MARGIN_EM, estimatedWordWidth, normalizedFontWeight, paintedLineWidth, wordGap, wrapCaptionWordList } from "../text-layout.mjs";
+import { cohesiveBreak, CAPTION_WORD_MARGIN_EM, estimatedWordWidth, normalizedFontWeight, paintedLineWidth, wordGap, wrapCaptionWordList } from "../text-layout.mjs";
 import {
   defaultSupportRoot,
   fallbackFontFiles,
@@ -23,7 +23,7 @@ export function resolveFontFile(style = {}) {
     (candidate) => candidate && fs.existsSync(candidate),
   );
   if (direct) return direct;
-  if (!isWindows) {
+  {
     const matched = spawnSync("fc-match", ["-f", "%{file}", "sans-serif"], {
       encoding: "utf8",
     });
@@ -445,6 +445,8 @@ function linePulseAssEvents(caption, style, x, y, fontSize) {
     chars += String(words[index].display || "").length + 1;
     if (chars >= totalChars / 2) { split = index + 1; break; }
   }
+  split=cohesiveBreak(words,split,0);
+  if(split===null)return [];
   const lines = [words.slice(0, split), words.slice(split)];
   if (!lines[1].length) return [];
   const boundary = Math.max(Number(caption.start) + 0.04, Number(lines[1][0].start || caption.start));
@@ -473,7 +475,9 @@ function lineRiseAssEvents(caption, style, x, y, fontSize) {
         end: Number(caption.start) + (Number(caption.end) - Number(caption.start)) * (index + 1) / Math.max(1, list.length),
       }));
   if (words.length < 2) return [];
-  const split = Math.max(1, Math.ceil(words.length / 2));
+  let split = Math.max(1, Math.ceil(words.length / 2));
+  split=cohesiveBreak(words,split,0);
+  if(split===null)return [];
   const lines = [words.slice(0, split), words.slice(split)];
   const mid = Math.max(Number(caption.start) + 0.08, Number(lines[1][0]?.start || (Number(caption.start) + Number(caption.end)) / 2));
   const end = Number(caption.end);
@@ -735,8 +739,11 @@ function createAssSubtitleFile(config, destination = "") {
     if (animation === "line-pulse" || animation === "donald-line-grow") {
       const lines = linePulseAssEvents(caption, style, x, y, fontSize).map((line) => line.replace(/^Dialogue: 0,/, "Dialogue: 2,"));
       if (lines.length) result.push(...lines);
+      else result.push(`Dialogue: 2,${assTime(caption.start)},${assTime(caption.end)},Default,,0,0,0,,{${baseTags}${assStrokeTags(style, origin.scale)}\\shad0\\b${normalizedFontWeight(style.fontWeight || 700)}}${wrappedAss}`);
     } else if (animation === "line-rise") {
-      result.push(...lineRiseAssEvents(caption, style, x, y, fontSize));
+      const lines=lineRiseAssEvents(caption, style, x, y, fontSize);
+      if(lines.length)result.push(...lines);
+      else result.push(`Dialogue: 2,${assTime(caption.start)},${assTime(caption.end)},Default,,0,0,0,,{${baseTags}${assStrokeTags(style, origin.scale)}\\shad0\\b${normalizedFontWeight(style.fontWeight || 700)}}${wrappedAss}`);
     } else if (wordPaint) {
       result.push(...stableWordAssEvents(caption, style, x, y, animation === "fade" ? "karaoke" : animation, origin.boxWidth));
     } else {
@@ -876,43 +883,7 @@ export function localFonts() {
   const fonts = [];
   const seenFamilies = new Set();
 
-  if (process.platform === "win32") {
-    try {
-      const stdout = execSync(
-        `reg query "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts"`,
-        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-      );
-      for (const rawLine of stdout.split("\n")) {
-        const line = rawLine.trim();
-        const parts = line.split(/\s+REG_SZ\s+/i);
-        if (parts.length === 2) {
-          const rawName = parts[0].trim();
-          const fileName = parts[1].trim();
-          const cleanName = rawName.replace(/\s*\((?:TrueType|OpenType)\)\s*$/i, "").trim();
-          const baseFamily = cleanName.replace(
-            /\s*(?:Bold|Italic|Light|Medium|Regular|SemiBold|Black|ExtraBold|ExtraLight|Condensed|Semibold|Heavy|Oblique)\s*$/i,
-            "",
-          ).trim() || cleanName;
-          if (cleanName && !seenFamilies.has(cleanName)) {
-            seenFamilies.add(cleanName);
-            const absPath = path.isAbsolute(fileName)
-              ? fileName
-              : path.join(process.env.WINDIR || "C:\\Windows", "Fonts", fileName);
-            fonts.push({
-              id: absPath,
-              family: baseFamily,
-              fullName: cleanName,
-              postscriptName: cleanName.replace(/\s+/g, "-"),
-              subfamily: "Regular",
-              path: absPath,
-              installed: true,
-              source: "system",
-            });
-          }
-        }
-      }
-    } catch (e) {}
-  }
+  ;
 
   fontSearchRoots([path.join(supportRoot(), "fonts")]).forEach((root) =>
     listFontFiles(root, fonts, 1500),
@@ -990,7 +961,9 @@ export function customCaptionPresets() {
   ensureCaptionPresetsSeeded();
   try {
     const value = JSON.parse(fs.readFileSync(captionPresetsPath(), "utf8"));
-    return Array.isArray(value) ? value.slice(0, 100).filter(p => p && typeof p === "object").map(p => ({...p,style:{...sanitizePresetStyle(p.style),fontSize:65}})) : [];
+    if (!Array.isArray(value)) return [];
+    const values=value.slice(0,100).filter(p=>p&&typeof p==='object');
+    return values.map(p => ({...p, style: sanitizePresetStyle(p.style)}));
   } catch {
     return [];
   }
@@ -1008,6 +981,7 @@ export function saveCaptionPreset(input = {}) {
   const existing = values.find((item) => String(item?.id || "") === requestedId);
   const preset = {
     id: existing?.id || crypto.randomUUID(),
+    fontDefaultsVersion: 1,
     name,
     style,
     createdAt: existing?.createdAt || new Date().toISOString(),
@@ -1021,6 +995,62 @@ export function saveCaptionPreset(input = {}) {
   });
   fs.renameSync(temporary, captionPresetsPath());
   return preset;
+}
+
+function assStyleColor(value, fallback) {
+  const raw = String(value || '').trim();
+  const match = raw.match(/^&?H([0-9a-f]{8})&?$/i);
+  if (match) {
+    const hex = match[1];
+    return `#${hex.slice(6, 8)}${hex.slice(4, 6)}${hex.slice(2, 4)}`.toUpperCase();
+  }
+  if (/^#[0-9a-f]{6}$/i.test(raw)) return raw.toUpperCase();
+  return fallback;
+}
+
+export function importCaptionPresetBundle(input = {}) {
+  const entries = Array.isArray(input.presets) ? input.presets :
+    (input.presets && typeof input.presets === 'object' ? Object.entries(input.presets).map(([name, style]) => ({ name, style })) : []);
+  const imported = [];
+  const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
+  for (const item of entries) {
+    const name = String(item?.name || item?.title || '').trim().slice(0, 40);
+    if (!name || forbidden.has(name)) continue;
+    const raw = item.style && typeof item.style === 'object' ? item.style : item;
+    const style = { ...raw };
+    if (style.Fontname || style.fontname) {
+      const color = value => assStyleColor(value, '#FFFFFF');
+      const assNum = value => Number.isFinite(Number(value)) ? Number(value) : 0;
+      const align = Math.max(1, Math.min(9, Math.round(assNum(style.Alignment ?? style.alignment) || 2)));
+      const verticalAlign = align >= 7 ? 'top' : align >= 4 ? 'middle' : 'bottom';
+      const horizontalAlign = ((align - 1) % 3) === 0 ? 'left' : (((align - 1) % 3) === 2 ? 'right' : 'center');
+      const border = Math.max(0, Math.min(30, assNum(style.Outline ?? style.outline)));
+      Object.assign(style, {
+        fontFamily: String(style.Fontname ?? style.fontname),
+        fontSize: Math.max(10, Math.min(300, Math.round(assNum(style.Fontsize ?? style.fontsize) || 75))),
+        fontWeight: [-1, 1].includes(assNum(style.Bold ?? style.bold)) ? 800 : 500,
+        fontItalic: [-1, 1].includes(assNum(style.Italic ?? style.italic)),
+        fontUnderline: [-1, 1].includes(assNum(style.Underline ?? style.underline)),
+        letterSpacing: Math.max(-10, Math.min(30, assNum(style.Spacing ?? style.spacing))),
+        textAlign: horizontalAlign,
+        verticalAlign,
+        color: color(style.PrimaryColour ?? style.primarycolour),
+        highlight: color(style.SecondaryColour ?? style.secondarycolour),
+        strokeColor: color(style.OutlineColour ?? style.outlinecolour),
+        stroke: border,
+        shadow: Math.max(0, Math.min(30, assNum(style.Shadow ?? style.shadow))),
+        backgroundEnabled: assNum(style.BorderStyle ?? style.borderstyle) === 3,
+        background: color(style.BackColour ?? style.backcolour),
+      });
+    }
+    const safeStyle = sanitizePresetStyle(style);
+    if (!Object.keys(safeStyle).length) continue;
+    const existing = customCaptionPresets().find(p => p.name.toLowerCase() === name.toLowerCase());
+    if (existing) continue;
+    try { imported.push(saveCaptionPreset({ name, style: safeStyle })); }
+    catch (error) { if (!/最多|上限/.test(String(error?.message || ''))) throw error; }
+  }
+  return { imported, added: imported.length };
 }
 
 export function deleteCaptionPreset(id) {
@@ -1054,18 +1084,34 @@ export async function fontCatalog(query = "") {
     .slice(0, 120);
 }
 
-export async function installFont(fontId) {
+export async function installFont(fontId, variant = null) {
+  const id = String(fontId || "").toLowerCase();
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) throw new Error("字体编号无效。");
+  const requestedWeight = Math.min(900, Math.max(100, Math.round(Number(variant?.weight || 700) / 100) * 100));
+  const requestedStyle = variant?.italic ? "italic" : "normal";
+  const requestedFamily = String(variant?.family || "");
+  const directory = path.join(supportRoot(), "fonts");
+  if (requestedFamily) {
+    for (const extension of [".ttf", ".woff2"]) {
+      const cached = path.join(directory, `${id}-${requestedWeight}-${requestedStyle}${extension}`);
+      if (fs.existsSync(cached) && fs.statSync(cached).size > 0)
+        return {id, family:requestedFamily, path:cached, installed:true, weight:requestedWeight, style:requestedStyle};
+    }
+  }
   const response = await fetch(
-    `https://api.fontsource.org/v1/fonts/${encodeURIComponent(fontId)}`,
+    `https://api.fontsource.org/v1/fonts/${encodeURIComponent(id)}`,
+    { signal: AbortSignal.timeout(8000) },
   );
   if (!response.ok) throw new Error("无法读取字体文件信息。");
   const metadata = await response.json();
-  const weight = metadata.weights?.includes(700)
-    ? "700"
-    : String(
-        metadata.weights?.includes(400) ? 400 : metadata.weights?.[0] || 400,
-      );
+  if (requestedFamily && metadata.family?.toLowerCase() !== requestedFamily.toLowerCase())
+    throw new Error("字体目录中的名称与字幕预设不一致。");
+  const weights = Array.isArray(metadata.weights) && metadata.weights.length ? metadata.weights : [400];
+  const weight = String(requestedFamily
+    ? [...weights].sort((a,b) => Math.abs(a-requestedWeight) - Math.abs(b-requestedWeight))[0]
+    : weights.includes(700) ? 700 : weights.includes(400) ? 400 : weights[0]);
   const style =
+    metadata.variants?.[weight]?.[requestedStyle] ||
     metadata.variants?.[weight]?.normal ||
     Object.values(metadata.variants?.[weight] || {})[0];
   const subset =
@@ -1074,24 +1120,22 @@ export async function installFont(fontId) {
     Object.values(style || {})[0];
   const url = subset?.url?.ttf || subset?.url?.woff2;
   if (!url) throw new Error("这款字体没有可用的字体文件。");
-  const fontResponse = await fetch(url);
+  const fontResponse = await fetch(url, { signal: AbortSignal.timeout(8000) });
   if (!fontResponse.ok) throw new Error("字体下载失败。");
-  const directory = path.join(supportRoot(), "fonts");
   fs.mkdirSync(directory, { recursive: true });
   const extension = url.includes(".ttf") ? ".ttf" : ".woff2";
-  const destination = path.join(
-    directory,
-    `${metadata.id}-${weight}${extension}`,
-  );
-  fs.writeFileSync(destination, Buffer.from(await fontResponse.arrayBuffer()), {
-    mode: 0o600,
-  });
+  const filename = requestedFamily ? `${id}-${requestedWeight}-${requestedStyle}` : `${metadata.id}-${weight}`;
+  const destination = path.join(directory, filename + extension);
+  const temporary = `${destination}.${crypto.randomUUID()}.tmp`;
+  fs.writeFileSync(temporary, Buffer.from(await fontResponse.arrayBuffer()), {mode:0o600});
+  fs.renameSync(temporary, destination);
   return {
     id: metadata.id,
     family: metadata.family,
     path: destination,
     installed: true,
-    weight: Number(weight),
+    weight: requestedFamily ? requestedWeight : Number(weight),
+    style: requestedStyle,
     license: metadata.license || metadata.type || "open-source",
   };
 }

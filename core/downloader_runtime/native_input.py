@@ -19,39 +19,19 @@ def decode_unicode(raw):
 
 
 def command_label(platform=None):
-    return '⌘' if (platform or sys.platform) == 'darwin' else 'Ctrl+'
+    return '⌘'
 
 
 def validate_folder_name(name, platform=None):
-    name = unicode_text(name).strip()
-    platform = platform or sys.platform
-    forbidden = '/:' if platform == 'darwin' else '<>:"/\\|?*'
-    if not name or name in ('.', '..') or any(c in forbidden or ord(c) < 32 for c in name):
+    name=unicode_text(name).strip()
+    if not name or name in ('.','..') or any(c in '/:' or ord(c)<32 for c in name):
         raise ValueError('文件夹名称为空或包含不允许的字符')
-    if platform != 'darwin':
-        if name.endswith(('.', ' ')):
-            raise ValueError('文件夹名称不能以句点或空格结尾')
-        if name.split('.')[0].upper() in {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{i}' for i in range(1, 10)), *(f'LPT{i}' for i in range(1, 10))}:
-            raise ValueError('此文件夹名称是 Windows 保留名称')
     return name
 
 
 def browser_open_command(url, platform=None, environ=None):
-    """Use Launch Services on Mac, without guessing Chrome profile paths."""
-    import os
-    platform = platform or sys.platform
-    environ = environ if environ is not None else os.environ
-    if platform == 'darwin':
-        return ['/usr/bin/open', url]
-    if platform.startswith('linux'):
-        return ['xdg-open', url]
-    candidates = [Path(environ.get('PROGRAMFILES', 'C:/Program Files')) / 'Google/Chrome/Application/chrome.exe',
-                  Path(environ.get('PROGRAMFILES(X86)', 'C:/Program Files (x86)')) / 'Google/Chrome/Application/chrome.exe',
-                  Path(environ.get('LOCALAPPDATA', '')) / 'Google/Chrome/Application/chrome.exe']
-    chrome = next((p for p in candidates if p.is_file()), None)
-    if not chrome:
-        raise RuntimeError('未找到 Google Chrome，请先安装浏览器。')
-    return [str(chrome), url]
+    """Open URLs with macOS Launch Services."""
+    return ['/usr/bin/open',url]
 
 
 def sheet_json_matrix(payload):
@@ -113,7 +93,7 @@ def header_key(value):
 
 
 def filename_component(value, platform=None):
-    platform = platform or sys.platform
+    platform = 'darwin'
     forbidden = '/:' if platform == 'darwin' else '<>:"/\\|?*'
     text = ''.join(c for c in unicode_text(value) if c not in forbidden and ord(c) >= 32).strip()
     return text if platform == 'darwin' else text.rstrip('. ')
@@ -122,7 +102,7 @@ def filename_component(value, platform=None):
 def download_filename(value, platform=None):
     import hashlib
     import os
-    platform = platform or sys.platform
+    platform = 'darwin'
     name = filename_component(value, platform)
     if not name or name in ('.', '..'):
         return 'video.mp4'

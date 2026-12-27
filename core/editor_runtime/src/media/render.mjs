@@ -1,4 +1,6 @@
-import {singleSourceTrackPlan} from './single-source-track.mjs';
+import {fileURLToPath} from 'node:url';
+import {CaptionFramePipe} from './caption-frame-pipe.mjs';
+import {singleSourceTrackPlan, fullCoverSourceTrackPlan} from './single-source-track.mjs';
 import {mediaTaskScheduler} from '../media-task-scheduler.mjs';
 import { renderSlotLimit, freeGpuMemoryMiB } from './render-budget.mjs';
 import { exportSpeed, applyExportSpeed } from './export-speed.mjs';
@@ -32,6 +34,7 @@ import {
   shouldWriteFilterComplexScript,
   probeMedia,
   probeMediaAsync,
+  sourceHasAlignedFrames,
   sourceGeometry,
   sourceOrientationFilters,
   detectExportHardware,
@@ -302,8 +305,17 @@ export function buildExportGraph(config, info) {
   const height = Math.max(320, Math.round(config.height || 1920));
   const fps = Math.max(1, Math.min(240, Number(config.fps || 30)));
   const segments = keptSegments(info.duration, config.removals || []);
-  if (!segments.length && !(config.videoLayers||[]).length && !(config.images||[]).length) throw new Error("所有视频内容都被删除了，无法导出。");
+  if (!segments.length && !config.mainVideoClips?.length && !config.fullCoverSourceCuts?.length &&
+      !config.videoLayers?.length && !config.images?.length)
+    throw new Error("所有视频内容都被删除了，无法导出。");
   const graph = [];
+  const order = Array.isArray(config.trackOrder) && config.trackOrder.length
+    ? [...config.trackOrder].reverse()
+    : ["video", "image", "text", "caption"];
+  const coveredTrack = config.fullCoverSourceCuts?.[0]?.trackId || "video-overlay";
+  const firstVisualTrack = order.find(key => config.trackVisibility?.[key] !== false &&
+    ["video", "image", "text", "caption"].includes(config.trackDefinitions?.[key]?.kind || key));
+  const directSourceBase = !!config.fullCoverSourceCuts && firstVisualTrack === coveredTrack;
   const speed = Math.max(0.05, Math.min(100, Number(config.audio?.speed || 1)));
   const legacyOffset = Math.max(0, Number(config.mainTimelineOffset || 0));
   let legacyCursor = legacyOffset;
@@ -371,7 +383,13 @@ export function buildExportGraph(config, info) {
     mainVideoClips,
     repairGeneratedTail ? lastVideoEnd : outputDuration,
   );
-  if (continuousLinearMode) {
+  if (config.fullCoverSourceCuts) {
+    const selection = config.fullCoverSourceCuts.map(clip =>
+      `between(n,${Math.round(clip.sourceStart * fps)},${Math.round(clip.sourceEnd * fps) - 1})`).join("+");
+    graph.push(
+      `[0:v]select='${selection}',setpts=N/(${fps}*TB),scale=w=${width}:h=${height}:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd,format=yuv420p${directSourceBase ? "[base]" : "[main]"}`,
+    );
+  } else if (continuousLinearMode) {
     const labels = mainVideoClips.map((clip, index) => {
       const label = `[linearsource${index}]`;
       const gradeFilters = colorRecipeFilters(clip.settings?.color || {});
@@ -638,57 +656,62 @@ export function buildExportGraph(config, info) {
   }
   const hasDenoisedMainAudio = !!(config.mainAudioPath && fs.existsSync(config.mainAudioPath));
   const hasMainAudio = !config.noMainVideoSource && !!(info.audioCodec || hasDenoisedMainAudio);
-  const mainAudioInputIndex = hasDenoisedMainAudio ? 1 : 0;
+  const mainAudioInputIndex = hasDenoisedMainAudio || config.sharedExternalAudio ? 1 : 0;
   if (hasMainAudio) {
     const audioClips = manifest.audio;
     buildMainAudioClipsGraph(graph, audioClips, speed, outputDuration, "maina", mainAudioInputIndex);
   }
   const mainOffset = 0;
-  let sourceVideoLabel = "[joinedv]";
-  const color = config.color || {};
-  const filters = colorRecipeFilters(color);
-  // Normalize the already frame-aligned continuous stream once. Doing this
-  // after concat avoids independent per-fragment cadence decisions that show
-  // up as a repeated or dropped frame during rapid pause-cut sequences.
-  filters.unshift(`fps=${fps}:round=near:start_time=0`);
   const transform = config.videoTransform || {};
-  const scale = Math.max(0.05, Number(transform.scale || 1));
-  const rotation = Math.max(-360, Math.min(360, Number(transform.rotation || 0)));
-  filters.push(
-    `scale=w=${Math.round(width * scale)}:h=${Math.round(height * scale)}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos+accurate_rnd`,
-    "setsar=1",
-  );
-  if (Math.abs(rotation) > 0.001)
-    filters.push(`rotate=${rotation.toFixed(4)}*PI/180:ow=rotw(iw):oh=roth(ih):c=none`);
-  sourceVideoLabel = appendBlemishRetouch(graph, sourceVideoLabel, config.blemishMarks, oriented.displayWidth, oriented.displayHeight, fps, outputDuration);
-  const gradedInput = appendBeautyGraph(graph,sourceVideoLabel,config.beauty || {});
-  const lutPath = String(config.lut?.path || "");
-  const lutStrength = Math.max(
-    0,
-    Math.min(1, Number(config.lut?.intensity ?? 1)),
-  );
-  if (lutPath && fs.existsSync(lutPath) && lutStrength > 0.001) {
-    graph.push(`${gradedInput}${filters.join(",")}[gradedbase]`);
-    if (lutStrength >= 0.999)
-      graph.push(
-        `[gradedbase]lut3d=file='${escapeFilterPath(lutPath)}':interp=tetrahedral[main]`,
-      );
-    else {
-      graph.push(`[gradedbase]split=2[lutoriginal][lutinput]`);
-      graph.push(
-        `[lutinput]lut3d=file='${escapeFilterPath(lutPath)}':interp=tetrahedral[lutresult]`,
-      );
-      graph.push(
-        `[lutoriginal][lutresult]blend=all_expr='A*${(1 - lutStrength).toFixed(4)}+B*${lutStrength.toFixed(4)}'[main]`,
-      );
-    }
-  } else graph.push(`${gradedInput}${filters.join(",")}[main]`);
-  graph.push(`color=c=black:s=${width}x${height}:r=${fps}:d=${outputDuration.toFixed(5)}[base]`);
+  if (!config.fullCoverSourceCuts) {
+    let sourceVideoLabel = "[joinedv]";
+    const color = config.color || {};
+    const filters = colorRecipeFilters(color);
+    // Normalize the already frame-aligned continuous stream once. Doing this
+    // after concat avoids independent per-fragment cadence decisions that show
+    // up as a repeated or dropped frame during rapid pause-cut sequences.
+    filters.unshift(`fps=${fps}:round=near:start_time=0`);
+    const scale = Math.max(0.05, Number(transform.scale || 1));
+    const rotation = Math.max(-360, Math.min(360, Number(transform.rotation || 0)));
+    filters.push(
+      `scale=w=${Math.round(width * scale)}:h=${Math.round(height * scale)}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos+accurate_rnd`,
+      "setsar=1",
+    );
+    if (Math.abs(rotation) > 0.001)
+      filters.push(`rotate=${rotation.toFixed(4)}*PI/180:ow=rotw(iw):oh=roth(ih):c=none`);
+    sourceVideoLabel = appendBlemishRetouch(graph, sourceVideoLabel, config.blemishMarks, oriented.displayWidth, oriented.displayHeight, fps, outputDuration);
+    const gradedInput = appendBeautyGraph(graph,sourceVideoLabel,config.beauty || {});
+    const lutPath = String(config.lut?.path || "");
+    const lutStrength = Math.max(
+      0,
+      Math.min(1, Number(config.lut?.intensity ?? 1)),
+    );
+    if (lutPath && fs.existsSync(lutPath) && lutStrength > 0.001) {
+      graph.push(`${gradedInput}${filters.join(",")}[gradedbase]`);
+      if (lutStrength >= 0.999)
+        graph.push(
+          `[gradedbase]lut3d=file='${escapeFilterPath(lutPath)}':interp=tetrahedral[main]`,
+        );
+      else {
+        graph.push(`[gradedbase]split=2[lutoriginal][lutinput]`);
+        graph.push(
+          `[lutinput]lut3d=file='${escapeFilterPath(lutPath)}':interp=tetrahedral[lutresult]`,
+        );
+        graph.push(
+          `[lutoriginal][lutresult]blend=all_expr='A*${(1 - lutStrength).toFixed(4)}+B*${lutStrength.toFixed(4)}'[main]`,
+        );
+      }
+    } else graph.push(`${gradedInput}${filters.join(",")}[main]`);
+  }
+  if (!directSourceBase)
+    graph.push(`color=c=black:s=${width}x${height}:r=${fps}:d=${outputDuration.toFixed(5)}[base]`);
   const x = `(W-w)/2+${Math.round(Number(transform.x || 0))}`;
   const y = `(H-h)/2+${Math.round(Number(transform.y || 0))}`;
   let layer = 0;
-  let inputIndex = hasDenoisedMainAudio ? 2 : 1;
-  const mainTrackIds = [...new Set(mainVideoClips.map((clip) => clip.trackId || "video"))];
+  let inputIndex = hasDenoisedMainAudio || config.sharedExternalAudio ? 2 : 1;
+  const mainTrackIds = config.fullCoverSourceCuts
+    ? directSourceBase ? [] : [coveredTrack]
+    : [...new Set(mainVideoClips.map((clip) => clip.trackId || "video"))];
   const mainTrackLabels = new Map();
   if (mainTrackIds.length > 1) {
     const labels = mainTrackIds.map((_, index) => `[maintrack${index}]`);
@@ -696,7 +719,7 @@ export function buildExportGraph(config, info) {
     mainTrackIds.forEach((trackId, index) =>
       mainTrackLabels.set(trackId, labels[index]),
     );
-  } else mainTrackLabels.set(mainTrackIds[0] || "video", "[main]");
+  } else if (!directSourceBase) mainTrackLabels.set(mainTrackIds[0] || "video", "[main]");
   const consumedMainTracks = new Set();
   const preparedVideos = (config.videoLayers || []).map((video, index) => {
     const cropTop = Math.max(0, Math.min(95, Number(video.cropTop || 0)));
@@ -801,6 +824,7 @@ export function buildExportGraph(config, info) {
     const cropRight = Math.max(0, Math.min(95, Number(image.cropRight || 0)));
     const imageScale = Math.max(0.03, Number(image.scale ?? 1));
     const imageFilters = ["setpts=PTS-STARTPTS", "format=rgba"];
+    if (image._clipAssistantCaptionMovie && image.path.endsWith(".apng")) imageFilters.unshift("settb=1/60000");
     const cropW = Math.max(0.01, 1 - (cropLeft + cropRight) / 100);
     const cropH = Math.max(0.01, 1 - (cropTop + cropBottom) / 100);
     const spliceRegion = image.spliceRegion;
@@ -1035,10 +1059,6 @@ export function buildExportGraph(config, info) {
       graph.push(`[layer${layer - 1}]${finalGroupLabel}overlay=x='(W-w)/2+${Math.round(Number(transform.x || 0))}':y='(H-h)/2+${Math.round(Number(transform.y || 0))}':eof_action=pass:shortest=0[layer${layer}]`);
     }
   };
-  const order =
-    Array.isArray(config.trackOrder) && config.trackOrder.length
-      ? [...config.trackOrder].reverse()
-      : ["video", "image", "text", "caption"];
   let captionRendered = false;
   for (const key of order) {
     const kind = config.trackDefinitions?.[key]?.kind || key;
@@ -1049,7 +1069,7 @@ export function buildExportGraph(config, info) {
         const ranges = mainVideoClips.filter(
           (clip) => (clip.trackId || "video") === key,
         );
-        const enable = ranges
+        const enable = config.fullCoverSourceCuts ? "" : ranges
           .map(
             (clip) => {
               const clipEnd = repairGeneratedTail && clip === mainVideoClips[mainVideoClips.length - 1]
@@ -1297,7 +1317,7 @@ export function mainClipsUseSharedSpliceConcat(clips = [], outputDuration = 0, s
 function canSmartCopy(config, info, format) {
   // The export dialog exposes bitrate and quality controls. A stream copy
   // bypasses those settings entirely, so user initiated exports must encode.
-  if (config.forceReencode) return false;
+  if (config.forceReencode || config.fullCoverSourceCuts) return false;
   const clips = config.mainVideoClips || [],
     clip = clips[0],
     sourceCodec = String(info.videoCodec || "").toLowerCase(),
@@ -1332,6 +1352,17 @@ function canSmartCopy(config, info, format) {
 }
 
 export function startExport(config) {
+  if (config?.liveCaption) {
+    const {width,height,fps}=config.liveCaption;
+    if (![width,height].every(value=>Number.isInteger(value) && value>=320 && value<=4096)
+        || !Number.isFinite(fps) || fps<1 || fps>120) {
+      throw new Error("实时字幕帧尺寸或帧率无效");
+    }
+  }
+
+  const requestId=String(config?.requestId||'').slice(0,160);
+  const existing=requestId && [...jobs.values()].find(job=>job.requestId===requestId);
+  if(existing)return {jobId:existing.id,mode:existing.mode||'preparing'};
   exportSpeed(config);
   let inputPath = String(config?.inputPath || "");
   if (config?.noMainVideoSource && (!inputPath || !fs.existsSync(inputPath)))
@@ -1343,12 +1374,22 @@ export function startExport(config) {
   }
   config = singleSourceTrackPlan({ ...config, inputPath }, clip => !clipHasCustomVisual(clip));
   if (!config?.outputPath) throw new Error("请选择导出保存位置。");
+  const format = String(
+    config.format || path.extname(config.outputPath).slice(1) || "mp4",
+  ).toLowerCase();
+  if (format === "mp3" && config.qualityMode === "lossless") throw Error("MP3 不支持无损压缩，请选择 MP4 或 MOV 视频格式。");
   const info = probeMedia(config.inputPath);
+  if (format !== "mp3") {
+    const plan = fullCoverSourceTrackPlan(config, info, clip =>
+      !clipHasCustomVisual(clip) && colorAdjustmentsAreDefault(clip.color || {}));
+    if (plan.fullCoverSourceCuts && sourceHasAlignedFrames(config.inputPath, Number(config.fps || 30),
+        Math.round(plan.fullCoverSourceCuts.at(-1).sourceEnd * Number(config.fps || 30)))) config = plan;
+  }
   const destination = prepareExportDestination(config.outputPath, config.inputPath);
   config = { ...config, outputPath: destination.temporary, exportDestination: destination };
   const id = crypto.randomUUID();
   const job = {
-    id,
+    id,requestId,
     state: "preparing",
     progress: 0.02,
     error: "",
@@ -1359,19 +1400,18 @@ export function startExport(config) {
     frameProgress: false,
     message: "正在准备导出… · 已用 0:00",
   };
-  jobs.set(id, job);
-  const format = String(
-    config.format || path.extname(config.outputPath).slice(1) || "mp4",
-  ).toLowerCase();
-  if (format === "mp3" && config.qualityMode === "lossless") throw Error("MP3 不支持无损压缩，请选择 MP4 或 MOV 视频格式。");
   if (canSmartCopy(config, info, format)) job.mode = "smart-copy";
+  jobs.set(id, job);
   job.state = 'queued'; job.message = '等待可用渲染资源…';
   const launchWhenReady = () => {
     if(job.state === 'cancelled') return;
     const active=[...jobs.values()].filter(item=>['preparing','exporting'].includes(item.state));
     const queued=[...jobs.values()].filter(item=>item.state==='queued');
     const hardware=normalizeExportDevice(config.encoderDevice || config.device)!=='cpu';
-    const limit=renderSlotLimit({hardware,gpuMemoryMiB:hardware ? freeGpuMemoryMiB() : null,pixels:Math.max(Number(config.width || 1920)*Number(config.height || 1080),...active.map(item=>item.pixels || 0))});
+    const requestedBatchConcurrency=Number(config.batchExportConcurrency||0);
+    const limit=requestedBatchConcurrency>0
+      ? Math.max(1,Math.min(4,Math.floor(requestedBatchConcurrency)))
+      : renderSlotLimit({hardware,gpuMemoryMiB:hardware ? freeGpuMemoryMiB() : null,pixels:Math.max(Number(config.width || 1920)*Number(config.height || 1080),...active.map(item=>item.pixels || 0))});
     if(queued[0]!==job || active.length>=limit) {setTimeout(launchWhenReady,250);return;}
     job.state='preparing';job.startedAt=Date.now();job.pixels=Number(config.width || 1920)*Number(config.height || 1080);
     try {beginExportJob(config,info,job);}
@@ -1421,6 +1461,29 @@ function beginExportJob(config, info, job) {
     job.mode = "smart-copy";
     monitorExport(child, job, config, info);
     return;
+  }
+  const captionHelper = process.env.CLIPASSIST_NATIVE_CAPTION_HELPER;
+  let nativeCaptions;
+  const rasters = captionRasterItems(config);
+  if (captionHelper && fs.existsSync(captionHelper) && format==="mp4" && rasters.length &&
+      config.qualityMode !== "lossless" && config.qualityMode !== "rf" &&
+      config.encoderDevice!=="cpu" && config.codec==="h264" &&
+      (!config.colorSpace || config.colorSpace==="bt709") &&
+      Number(config.exportSpeed || 1)===1 &&
+      rasters.every(item=>item.fullFrame && !item.compoundId && item.sourceWidth===config.width && item.sourceHeight===config.height)) {
+    let cursor=0,position=0;
+    // Match concat demuxer duration precision and its 60 kHz input clock.
+    const seconds=()=>Math.round(position*60000/1e6)/60000;
+    const advance=duration=>{position+=Math.round(Number(duration.toFixed(6))*1e6);};
+    nativeCaptions=rasters.slice().sort((a,b)=>a.start-b.start).map(item=>{
+      if(item.start>cursor+.005)advance(item.start-cursor);
+      const start=seconds();
+      advance(Math.max(.000001,item.end-item.start));
+      cursor=Math.max(cursor,item.end);
+      return {start,end:seconds(),path:item.path};
+    });
+    config.images=config.images.filter(item=>!item._clipAssistantCaptionRaster);
+    config.captionRasterized=true;
   }
   job.stage = "captions";
   job.message = exportStageMessage(job);
@@ -1504,29 +1567,40 @@ function beginExportJob(config, info, job) {
     useHevc = config.codec === "hevc" ||
       (config.codec === "source" && /hevc|h265/.test(String(info.videoCodec || "").toLowerCase())) ||
       colorProfile.hdr;
-  const encoderDevice = normalizeExportDevice(config.encoderDevice || config.device);
+  const batchHardware = Number(config.batchExportConcurrency || 0) > 0;
+  const encoderDevice = batchHardware ? "gpu" : normalizeExportDevice(config.encoderDevice || config.device);
   const fallbackEncoder = useHevc ? "libx265" : "libx264";
-  let preferredEncoder = preferredVideoEncoder(useHevc, { device: encoderDevice, qualityMode: config.qualityMode });
+  const effectiveQualityMode = batchHardware && config.qualityMode === "lossless" ? "maximum" : config.qualityMode;
+  // RF is implemented through software CRF by default, but on Apple Silicon
+  // the user-selected GPU path must still use VideoToolbox (bitrate-capped RF
+  // approximation) for ordinary single-project exports as well as batches.
+  let preferredEncoder = preferredVideoEncoder(useHevc, {
+    device: encoderDevice,
+    qualityMode: effectiveQualityMode,
+    forceHardware: encoderDevice !== "cpu",
+  });
   if (encoderDevice !== "cpu" && shouldSkipHardwareForBusyGpu(preferredEncoder, busyGpuApps)) {
     preferredEncoder = fallbackEncoder;
     job.stage = "retry";
     job.message = `检测到${busyGpuApps.join("、")}占用核显，改用 CPU 编码…`;
   }
-  if (config.qualityMode === "lossless" && !/nvenc$/.test(preferredEncoder)) preferredEncoder = fallbackEncoder;
+  if (effectiveQualityMode === "lossless" && !/nvenc$/.test(preferredEncoder)) preferredEncoder = fallbackEncoder;
   const encodeQueue = [preferredEncoder];
   if (encoderDevice !== "cpu" && preferredEncoder !== fallbackEncoder) encodeQueue.push(fallbackEncoder);
   const launch = (encoder, rest, decodeKind) => {
     const logical = Math.max(2, Number(os.cpus?.().length || 4));
     const budget = config.resourceBudget && typeof config.resourceBudget === "object" ? config.resourceBudget : {};
     const hardwareEncode = isHardwareEncoder(encoder);
-    const workerThreads = Math.max(2, Math.min(6, Number(budget.workerThreads || Math.ceil(logical / 2))));
+    const batchConcurrency = Math.max(1, Math.min(4, Number(config.batchExportConcurrency || 1)));
+    const batchThreadShare = Math.max(2, Math.ceil(logical / batchConcurrency));
+    const workerThreads = Math.max(2, Math.min(batchHardware ? batchThreadShare : 6, Number(budget.workerThreads || Math.ceil(logical / 2))));
     const filterThreads = Math.max(
       1,
       Math.min(
-        6,
+        batchHardware ? batchThreadShare : 6,
         Number(
           budget.filterThreads ||
-            (hardwareEncode ? Math.ceil(logical / 2) : isDarwin ? 4 : 2),
+            (hardwareEncode ? Math.ceil(logical / 2) : 4),
         ),
       ),
     );
@@ -1556,11 +1630,12 @@ function beginExportJob(config, info, job) {
       ...videoEncodeArgs(encoder, {
         bitrate: config.bitrate || (config.quality === "high" ? "20M" : "12M"),
         fps: built.fps,
-        qualityMode: config.qualityMode,
+        qualityMode: effectiveQualityMode,
         rf: config.rf,
         quality: config.quality,
         hdr: colorProfile.hdr,
         gpuBusy: !!job.gpuBusy,
+        realtime: !batchHardware,
       }),
     );
     args.push(
@@ -1596,9 +1671,32 @@ function beginExportJob(config, info, job) {
       force: !!config.forceFilterComplexScript,
     });
     if (packed.scriptPath) config.filterComplexScriptPath = packed.scriptPath;
-    const child = spawn(renderBinary(config), packed.args, {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    let child;
+    if (nativeCaptions) {
+      const prefix=config.outputPath+".native";
+      fs.writeFileSync(prefix+".captions.json",JSON.stringify(nativeCaptions));
+      fs.writeFileSync(prefix+".job.json",JSON.stringify({
+        ffmpeg:renderBinary(config),args:[...packed.args.slice(0,packed.args.indexOf("-map")),
+          "-map",built.videoLabel,"-r",String(built.fps),"-frames:v",String(built.frameCount),
+          "-c:v","rawvideo","-threads:v","1","-pix_fmt","bgra","-f","rawvideo",prefix+".fifo",
+          ...(built.audioLabel?["-map",built.audioLabel,"-c:a","aac","-b:a","192k",prefix+".audio.m4a"]:[])],
+        helper:captionHelper,manifest:prefix+".captions.json",
+        fifo:prefix+".fifo",audio:built.audioLabel?prefix+".audio.m4a":null,fps:built.fps,frames:built.frameCount,video:prefix+".video.mp4",output:config.outputPath,
+        bitrate:Math.round((Number.parseFloat(config.bitrate)||8)*(/k$/i.test(String(config.bitrate))?1e3:1e6)),
+        width:config.width,height:config.height,
+      }));
+      job.nativeCaptionComposition=true;
+      child=spawn(process.execPath,[fileURLToPath(new URL("./native-caption-export.mjs",import.meta.url)),prefix+".job.json"],
+        {stdio:["ignore","pipe","pipe"]});
+    } else {
+      child = spawn(renderBinary(config), packed.args, {
+        stdio: config.liveCaption ? ["ignore", "pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
+      });
+    }
+    if (config.liveCaption) {
+      child.stdio[3].on("error", () => {});
+      job.captionPipe = new CaptionFramePipe(child.stdio[3], config.liveCaption);
+    }
     if (child.pid) {
       try { os.setPriority(child.pid, 5); } catch {}
     }
@@ -1622,6 +1720,7 @@ function beginExportJob(config, info, job) {
         config.captionRastersViaMovie = true;
         config.forceFilterComplexScript = true;
         extraInputs.length = 0;
+        if (hasDenoisedMainAudio) extraInputs.push("-i", config.mainAudioPath);
         extraInputs.push(...collectExportExtraInputs(config).extraInputs);
         built = buildExportGraph(config, info);
         launch(encoder, rest, decodeKind);
@@ -1640,7 +1739,7 @@ function beginExportJob(config, info, job) {
       job,
       config,
       info,
-      (decodeKindNow && decodeKindNow !== "none") || rest.length ? retry : null,
+      !nativeCaptions && !config.liveCaption && ((decodeKindNow && decodeKindNow !== "none") || rest.length) ? retry : null,
     );
   };
   launch(encodeQueue[0], encodeQueue.slice(1));
@@ -1905,8 +2004,8 @@ function monitorExport(child, job, config, info, retry = null) {
 }
 
 export function exportStatus(jobId) {
-  const job = jobs.get(String(jobId || ""));
-  if (!job) throw new Error("导出任务已经不存在。");
+  const job = jobs.get(String(jobId || "")) || [...jobs.values()].find(item=>item.requestId && item.requestId===String(jobId||""));
+  if (!job) throw Object.assign(new Error("导出任务已经不存在。"),{code:"EXPORT_JOB_NOT_FOUND"});
   refreshExportJob(job);
   return {
     jobId: job.id,
@@ -1925,13 +2024,19 @@ export function exportStatus(jobId) {
   };
 }
 
+export function liveCaptionPipe(id) {
+  const job=jobs.get(id);
+  return job?.state==="exporting" ? job.captionPipe : undefined;
+}
+
 export function cancelExport(jobId) {
-  const job = jobs.get(String(jobId || ""));
+  const job = jobs.get(String(jobId || "")) || [...jobs.values()].find(item=>item.requestId && item.requestId===String(jobId||""));
   if (!job || ["completed", "failed", "cancelled"].includes(job.state))
     return false;
   job.state = "cancelled";
       job.endedAt = Date.now();
-  forceKillProcess(job.child);
+  if (job.nativeCaptionComposition) job.child?.kill("SIGTERM");
+  else forceKillProcess(job.child);
   return true;
 }
 

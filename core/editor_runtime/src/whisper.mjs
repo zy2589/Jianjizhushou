@@ -2,7 +2,10 @@ import {verifySpokenVariants} from './spoken-variant-verification.mjs';
 import {HAITIAN_WHISPER_MODEL} from './haitian-model-policy.mjs';
 import {projectSpeechSettings as speechSettingsForProject} from "./project-speech-policy.mjs";
 import {retakeWindows,placeRetakeChunk} from './retake-chunks.mjs';
-import {reviewWhisperAudio} from "./whisper-audio-review.mjs";
+import {reviewWhisperAudio,whisperReviewWindow} from "./whisper-audio-review.mjs";
+import {resolveLanguageReviewEvidence} from "./alignment/language-review-evidence.mjs";
+import {applyAcceptedSpeechReviews} from "./alignment/accepted-speech-review.mjs";
+import {recordGeneratedCache} from './generated-cache-index.mjs';
 import {transcriptCacheKey,readTranscriptCache,writeTranscriptCache} from './transcript-cache.mjs';
 import {normalizeBibleVersionSegments} from './bible-version-casing.mjs';
 import {refineSentenceTimings} from './alignment/word-timing.mjs';
@@ -93,7 +96,7 @@ function logSpeechFailure(job,stage,error,details={}){
     errorName:String(error?.name||''),errorCode:String(error?.code??error?.status??''),...details});
 }
 function transcriptCacheSettings(languageOverride = "",settings=loadSpeechSettings(),{preserveRetakes=false}={}) {
-  const localPipeline=settings.localModel===HAITIAN_WHISPER_MODEL.id ? 'haitian-context-20s-bounded-1' : 'local-natural-pauses-1';
+  const localPipeline=settings.localModel===HAITIAN_WHISPER_MODEL.id ? 'haitian-context-20s-dtw-2' : 'local-natural-pauses-1';
   return {...settings,pipelineVersion:(settings.engine==='local'?localPipeline:'vad-original-time-7')+
     ((languageOverride||settings.speechLanguage)!=='en'?'-language-rules-1':'')+
     (preserveRetakes?'-preserve-retakes-2':''),speechLanguage:languageOverride||settings.speechLanguage,
@@ -328,70 +331,11 @@ export function modelPath(id = "") {
   return path.join(supportRoot(), "models", spec.file);
 }
 
-function createWindowsWhisperCliAliases(modelFile, audioFile, outputPrefix) {
-  if (!isWindows) {
+function whisperCliPaths(modelFile, audioFile, outputPrefix) {
+  {
     return { modelFile, audioFile, outputPrefix, cleanup() {} };
   }
-  const isAsciiPath = (value) => /^[\x00-\x7F]+$/.test(String(value || ""));
-  if ([modelFile, audioFile, outputPrefix].every(isAsciiPath)) {
-    return { modelFile, audioFile, outputPrefix, cleanup() {} };
-  }
-
-  // whisper.cpp's Windows CLI receives narrow argv strings. Keep its file
-  // arguments ASCII by making short-lived directory junctions to the real
-  // model and work folders. Node itself continues to use the original paths.
-  const candidates = [
-    os.tmpdir(),
-    process.env.TEMP || "",
-    process.env.SystemRoot ? path.join(process.env.SystemRoot, "Temp") : "C:\\Windows\\Temp",
-  ];
-  let aliasRoot = "";
-  for (const candidate of [...new Set(candidates.filter(Boolean))]) {
-    const absolute = path.resolve(candidate);
-    if (!isAsciiPath(absolute)) continue;
-    try {
-      aliasRoot = fs.mkdtempSync(path.join(absolute, "clipassist-whisper-"));
-      break;
-    } catch {
-      // Try the next standard temporary directory.
-    }
-  }
-  if (!aliasRoot) {
-    throw new Error("无法创建英文路径的 Whisper 临时目录；请检查 Windows 临时目录权限。");
-  }
-
-  const modelDirectory = path.join(aliasRoot, "m");
-  const audioDirectory = path.join(aliasRoot, "a");
-  const createdLinks = [];
-  const cleanup = () => {
-    for (const link of createdLinks.reverse()) {
-      try {
-        fs.rmdirSync(link);
-      } catch {
-        // A failed alias cleanup must not hide the transcription result.
-      }
-    }
-    try {
-      fs.rmdirSync(aliasRoot);
-    } catch {
-      // The OS may still be releasing the child process handle.
-    }
-  };
-  try {
-    fs.symlinkSync(path.dirname(modelFile), modelDirectory, "junction");
-    createdLinks.push(modelDirectory);
-    fs.symlinkSync(path.dirname(audioFile), audioDirectory, "junction");
-    createdLinks.push(audioDirectory);
-  } catch (error) {
-    cleanup();
-    throw new Error(`无法创建 Whisper 英文路径别名：${error.message}`, { cause: error });
-  }
-  return {
-    modelFile: path.join(modelDirectory, path.basename(modelFile)),
-    audioFile: path.join(audioDirectory, path.basename(audioFile)),
-    outputPrefix: path.join(audioDirectory, path.basename(outputPrefix)),
-    cleanup,
-  };
+  
 }
 
 function modelHeaderValid(file) {
@@ -877,14 +821,11 @@ function workerPath() {
   return path.join(moduleDir, "whisper-worker.mjs");
 }
 
-const WHISPER_CLI_URL =
-  "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-bin-x64.zip";
-const WHISPER_CLI_SHA256 = "49dcc16de826f20bd53d44f947a1ae49dfa81f86cad67a64d80820cb192d674a";
-const WHISPER_CLI_MAX_BYTES = 64 * 1024 * 1024;
 
-export function isWhisperCliArchiveDigestValid(digest) {
-  return String(digest || "").toLowerCase() === WHISPER_CLI_SHA256;
-}
+
+
+
+
 
 function findWhisperCli(root) {
   if (!root || !fs.existsSync(root)) return "";
@@ -900,7 +841,7 @@ function findWhisperCli(root) {
     for (const entry of entries) {
       const absolute = path.join(current, entry.name);
       if (entry.isDirectory()) stack.push(absolute);
-      else if (/^whisper-cli(\.exe)?$/i.test(entry.name)) return absolute;
+      else if (/^whisper-cli$/i.test(entry.name)) return absolute;
     }
   }
   return "";
@@ -918,52 +859,15 @@ export function whisperCliPath() {
 function canUseNapiWhisper() {
   // macOS uses the bundled, verified Metal CLI rather than a potentially
   // transferred native Node addon with different decoding/timestamp behavior.
-  if (isWindows || process.platform === 'darwin') return false;
-  try {
-    import.meta.resolve("@napi-rs/whisper");
-    return true;
-  } catch {
-    return false;
-  }
+  return false;
+  
 }
 
 export async function ensureWhisperCli() {
   const existing = whisperCliPath();
   if (existing) return existing;
-  if (!isWindows) throw new Error("缺少本机 whisper-cli，请重新安装或设置 CLIPASSIST_WHISPER_CLI。");
-  const directory = path.join(supportRoot(), "whisper-cli");
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const zipPath = path.join(directory, `whisper-bin-x64-${crypto.randomUUID()}.zip`);
-  const response = await fetch(WHISPER_CLI_URL, { redirect: "follow" });
-  if (!response.ok || !response.body)
-    throw new Error(`无法下载 Windows 语音识别组件（${response.status}）。`);
-  const digest = crypto.createHash("sha256");
-  let downloaded = 0;
-  try {
-    await pipeline(
-      Readable.fromWeb(response.body),
-      new Transform({
-        transform(chunk, encoding, callback) {
-          downloaded += chunk.length;
-          if (downloaded > WHISPER_CLI_MAX_BYTES) {
-            callback(new Error("Windows 语音识别组件下载超过安全大小限制。"));
-            return;
-          }
-          digest.update(chunk);
-          callback(null, chunk);
-        },
-      }),
-      fs.createWriteStream(zipPath, { flags: "wx", mode: 0o600 }),
-    );
-    if (!isWhisperCliArchiveDigestValid(digest.digest("hex")))
-      throw new Error("Windows 语音识别组件校验失败，已拒绝安装。请稍后重试或联系开发者。");
-    extractArchive(zipPath, directory);
-  } finally {
-    try { fs.unlinkSync(zipPath); } catch { /* remove partial download when possible */ }
-  }
-  const resolved = findWhisperCli(directory);
-  if (!resolved) throw new Error("Windows 语音识别组件下载后无法找到 whisper-cli。");
-  return resolved;
+  throw new Error("缺少本机 whisper-cli，请重新安装或设置 CLIPASSIST_WHISPER_CLI。");
+  
 }
 
 function groqSegmentUsable(row) {
@@ -1714,18 +1618,26 @@ export function parseWhisperJson(filePath, limitDuration = Infinity) {
   return rows
     .map((row) => {
       const text = String(row.text || row.transcription || "").trim();
-      const start =
+      let start =
         Number(row.offsets?.from ?? (Number(row.start) || 0) * 1000) / 1000;
-      const end =
+      let end =
         Number(row.offsets?.to ?? (Number(row.end) || start + 0.04) * 1000) / 1000;
+      // whisper.cpp's segment offsets can drift or collapse to the padded
+      // window end. DTW token anchors are independent centisecond positions.
+      // Use their enclosing interval; never scale the whole recording to fit.
+      const anchors=(row.tokens||[]).filter(token=>Number(token.id)<50257&&
+        Number.isFinite(token.t_dtw)&&token.t_dtw>=0&&String(token.text||'').trim()&&!/^\[_/.test(token.text||''))
+        .map(token=>token.t_dtw/100);
+      const hasDtw=anchors.length>0&&anchors.every((value,index)=>index===0||value>=anchors[index-1]);
+      if(hasDtw){start=Math.max(0,anchors[0]-.04);end=anchors.at(-1)+.08;}
       if (!text || !Number.isFinite(start) || !Number.isFinite(end)) return null;
       if (Number.isFinite(limitDuration)) {
         // A decoded padding token after the audio ends is not an audible word.
         // Do not collapse it onto the final video frame or stretch the timeline.
         if(start<0 || start>=limitDuration || end<=start)return null;
-        return {text,start,end:Math.min(end,limitDuration),timebase:'seconds'};
+        return {text,start,end:Math.min(end,limitDuration),timebase:'seconds',...(hasDtw?{timingSource:'dtw'}:{})};
       }
-      return { text, start, end: Math.max(start + 0.04, end) };
+      return { text, start, end: Math.max(start + 0.04, end),...(hasDtw?{timingSource:'dtw'}:{}) };
     })
     .filter(Boolean);
 }
@@ -2283,7 +2195,8 @@ async function transcribeLocalRetakes(job,context) {
       const window=windows[index],prefix=path.join(path.dirname(context.wavPath),'retake-'+index),wav=prefix+'.wav';
       job.state='transcribing';job.progress=.07+.82*index/windows.length;
       await execute(mediaBinary('ffmpeg'),['-y','-v','error','-ss',String(window.start),'-t',String(window.end-window.start),'-i',context.wavPath,'-ar','16000','-ac','1',wav]);
-      await execute(cli,['-m',model,'-f',wav,'-l',context.speechLanguage||job.speechLanguage||'auto','-t','4','-sow','-ml','1','-oj','-of',prefix]);
+      await execute(cli,['-m',model,'-f',wav,'-l',context.speechLanguage||job.speechLanguage||'auto','-t','4','-sow','-ml','1',
+        ...(spec.haitianOnly?['-nfa','-dtw','large.v2','-ojf']:['-oj']),'-of',prefix]);
       segments.push(...placeRetakeChunk(parseWhisperJson(prefix+'.json',spec.haitianOnly?window.end-window.start:Infinity),window,index));
       for(const file of [wav,prefix+'.json'])try{fs.unlinkSync(file);}catch{}
     }
@@ -2295,6 +2208,19 @@ async function transcribeLocalRetakes(job,context) {
 }
 
 async function beginTranscription(job, context) {
+  try { await beginTranscriptionInternal(job, context); }
+  catch(error) {
+    if(job.state!=='cancelled') {
+      job.state='failed';job.error=String(error?.message||error);
+      logSpeechFailure(job,'transcription-start',error);
+    }
+    try { job.controller?.abort();job.child?.kill('SIGTERM'); } catch {}
+    job.controller=null;job.child=null;
+    context.cleanup();
+  }
+}
+
+async function beginTranscriptionInternal(job, context) {
   job.originalDuration = Number(context.duration) || 0;
   const vadController = new AbortController();
   job.controller = vadController;
@@ -2541,8 +2467,10 @@ async function startLocalTranscription(job, context) {
     context.cleanup();
     return;
   }
-  if(job.preserveRetakes && process.platform==='darwin')return transcribeLocalRetakes(job,context);
   const spec = localWhisperSpec(job.localModel || loadSpeechSettings().localModel);
+  // The Haitian checkpoint needs native token anchors for ordinary matching
+  // too; segment-only callbacks can drift by seconds within a long sentence.
+  if((job.preserveRetakes||spec.haitianOnly) && process.platform==='darwin')return transcribeLocalRetakes(job,context);
   if (canUseNapiWhisper()) {
     watchTranscriptChild(
       job,
@@ -2563,7 +2491,7 @@ async function startLocalTranscription(job, context) {
     const cli = await ensureWhisperCli();
     const prefix = path.join(path.dirname(context.wavPath), "whisper-out");
     const jsonPath = `${prefix}.json`;
-    cliPaths = createWindowsWhisperCliAliases(
+    cliPaths = whisperCliPaths(
       modelPath(spec.id), context.wavPath, prefix,
     );
     const args = [
@@ -2575,7 +2503,7 @@ async function startLocalTranscription(job, context) {
       (context.speechLanguage || job.speechLanguage || speechLanguage()) === "auto" ? "auto" : (context.speechLanguage || job.speechLanguage || speechLanguage()),
       "-pp",
       "-t",
-      String(Math.max(2, Math.min(process.platform === 'darwin' ? 4 : 16, os.cpus()?.length || 4))),
+      String(Math.max(2, Math.min(4, os.cpus()?.length || 4))),
       "-sow",
       "-ml",
       "1",
@@ -2608,6 +2536,7 @@ async function startLocalTranscription(job, context) {
 }
 
 export function startScriptAnalysis({
+  requestId = "",
   inputPath,
   duration,
   script,
@@ -2618,9 +2547,13 @@ export function startScriptAnalysis({
   alignmentOnly = false,
   forceRecognition = false,
   preserveRetakes = false,
+  reviewSpeech = false,
   scriptLanguage = "",
   projectSettings = null,
 }) {
+  requestId=String(requestId||'').slice(0,160);
+  const existing=requestId && [...analyses.values()].find(job=>job.requestId===requestId);
+  if(existing)return {jobId:existing.id};
   const settings = loadSpeechSettings(projectSettings ? speechSettingsForProject(projectSettings) : null);
   if (!canTranscribe(settings)) {
     const engine = settings.engine;
@@ -2644,9 +2577,10 @@ export function startScriptAnalysis({
   const useLocal = settings.engine === "local";
   const wavPath = path.join(tempDir, useLocal ? "audio.wav" : "audio.flac");
   const job = {
-    id,
+    id,requestId,
     kind: "script",
     preserveRetakes:!!preserveRetakes,
+    reviewSpeech:reviewSpeech===true,
     engine: settings.engine,
     state: "extracting",
     progress: 0.02,
@@ -2739,7 +2673,7 @@ export function startScriptAnalysis({
 }
 
 export function scriptAnalysisStatus(jobId) {
-  const job = analyses.get(String(jobId || ""));
+  const job = analyses.get(String(jobId || "")) || [...analyses.values()].find(item=>item.requestId && item.requestId===String(jobId||""));
   if (!job) throw new Error("文案匹配任务已经不存在。");
   return {
     jobId: job.id,
@@ -2751,7 +2685,7 @@ export function scriptAnalysisStatus(jobId) {
 }
 
 export function cancelScriptAnalysis(jobId) {
-  const job = analyses.get(String(jobId || ""));
+  const job = analyses.get(String(jobId || "")) || [...analyses.values()].find(item=>item.requestId && item.requestId===String(jobId||""));
   if (!job || ["completed", "failed", "cancelled"].includes(job.state))
     return false;
   job.state = "cancelled";
@@ -2837,6 +2771,86 @@ function applyManuscriptFormattingOnly(words=[], script="") {
   });
 }
 
+async function reviewAlignmentAudio(job,plan,aligned,sourceDuration) {
+  const language=job.speechLanguage;
+  const modelIds=(language==='ht'?['large-v3-q5','turbo-q5','ayira-ht-q8']:['large-v3-q5','turbo-q5']).filter(id=>localModelInstalled(id));
+  if(modelIds.length<2)return {...plan,languageReviewIncomplete:true};
+  const windows=[];
+  for(const issue of plan.issues||[]) {
+    if(!['mismatch','missing'].includes(issue.type))continue;
+    const window=whisperReviewWindow(issue,job.sourceClips||[],sourceDuration);
+    if(window)windows.push(window);
+  }
+  if(!windows.length)return plan;
+  // Recognize complete surrounding sentences rather than 2-second fragments:
+  // short fragments repeatedly misheard pronouns and names in Haitian.
+  const buckets=new Map();
+  for(const window of windows){const core=Math.floor((window.start+window.duration/2)/20)*20;
+    const start=Math.max(0,core-3),end=Math.min(sourceDuration,core+23);
+    buckets.set(core,{start,duration:end-start,coreStart:core,coreEnd:Math.min(sourceDuration,core+20)});}
+  const merged=[...buckets.values()].sort((a,b)=>a.start-b.start);
+  const cli=await ensureWhisperCli(),root=supportRoot(),cache=path.join(root,'language-review-cache');
+  fs.mkdirSync(cache,{recursive:true,mode:0o700});const temp=fs.mkdtempSync(path.join(root,'language-review-'));
+  const controller=new AbortController(),deadline=Date.now()+120000;job.controller=controller;
+  const evidence=[];let incomplete=false;
+  let completedWindows=0;
+  logSpeechJob(job,'language-review-started',{windows:merged.length,models:modelIds.length});
+  const sourceStat=fs.statSync(job.inputPath);
+  const execute=(command,args)=>mediaTaskScheduler.schedule(registerControl=>new Promise((resolve,reject)=>{
+    if(job.state==='cancelled')return reject(Error('cancelled'));
+    const child=spawn(command,args,{stdio:['ignore','ignore','pipe']});job.child=child;let stderr='';
+    const timeout=setTimeout(()=>child.kill(),Math.max(1,Math.min(30000,deadline-Date.now())));
+    registerControl({cancel:()=>child.kill()});child.stderr.on('data',data=>{stderr=(stderr+data.toString()).slice(-1000);});
+    child.once('error',error=>{clearTimeout(timeout);reject(error);});
+    child.once('close',code=>{clearTimeout(timeout);if(job.child===child)job.child=null;code===0?resolve():reject(Error(stderr||'本地字幕复核未完成'));});
+  }),{signal:controller.signal});
+  try {
+    for(const id of modelIds){const segments=[],model=modelPath(id),stat=fs.statSync(model);
+      for(let index=0;index<merged.length;index++){
+        if(job.state==='cancelled')return plan;
+        if(Date.now()>=deadline){incomplete=true;break;}
+        const window=merged[index],key=crypto.createHash('sha256').update(JSON.stringify([job.inputPath,sourceStat.size,sourceStat.mtimeMs,id,stat.size,stat.mtimeMs,window,language+'-review-dtw-2'])).digest('hex');
+        const cached=path.join(cache,key+'.json');let words=null;
+        recordGeneratedCache(root,cached,[job.inputPath]);
+        try{const data=JSON.parse(fs.readFileSync(cached,'utf8'));if(Array.isArray(data.words)&&data.words.every(w=>Number.isFinite(w.start)&&Number.isFinite(w.end)&&w.end>w.start))words=data.words;}catch{}
+        if(!words) {
+          const prefix=path.join(temp,id+'-'+index),wav=prefix+'.wav';
+          try{
+            await execute(mediaBinary('ffmpeg'),['-y','-v','error','-ss',String(window.start),'-t',String(window.duration),'-i',job.inputPath,'-vn','-ar','16000','-ac','1',wav]);
+            await execute(cli,['-m',model,'-f',wav,'-l',language,'-t','4','-sow','-ml','1','-ojf',
+              ...(id==='large-v3-q5'?['-nfa','-dtw','large.v3']:id==='ayira-ht-q8'?['-nfa','-dtw','large.v2']:[]),'-of',prefix]);
+            words=placeRetakeChunk(parseWhisperJson(prefix+'.json',window.duration),window,index);
+            const temporary=cached+'.'+crypto.randomUUID()+'.tmp';try{fs.writeFileSync(temporary,JSON.stringify({words,model:id,window}));fs.renameSync(temporary,cached);}finally{fs.rmSync(temporary,{force:true});}
+          }catch(error){if(job.state==='cancelled')return plan;incomplete=true;logSpeechJob(job,'language-review-window-pending',{model:id,windowStart:window.start});continue;}
+        }
+        segments.push(...words);
+        completedWindows++;
+        job.progress=.97+.025*completedWindows/(modelIds.length*merged.length);
+      }
+      const mapped=job.sourceClips?transcriptOnPlacedClips(segments,job.sourceClips):retainedTranscriptSegments(segments,job.requestRemovals||[],sourceDuration);
+      evidence.push({model:id,segments:mapped.sort((a,b)=>a.start-b.start)});
+    }
+    // Targeted, unprompted local listens belong to the same source audio;
+    // reuse them across project reopens without treating the manuscript as ASR.
+    if(language==='ht')try {
+      const identity=crypto.createHash('sha256').update(JSON.stringify([job.inputPath,sourceStat.size,sourceStat.mtimeMs])).digest('hex');
+      const record=JSON.parse(fs.readFileSync(path.join(root,'reviewed-audio-evidence',identity+'.json'),'utf8'));
+      if(record.sourcePath===job.inputPath&&record.sourceSize===sourceStat.size&&record.sourceMtimeMs===sourceStat.mtimeMs)
+        for(const item of record.items||[]){
+          const spec=record.models?.[item.model];if(!spec||!modelIds.includes(item.model))continue;
+          const stat=fs.statSync(modelPath(item.model));if(stat.size!==spec.size||stat.mtimeMs!==spec.mtimeMs)continue;
+          if(!Array.isArray(item.segments)||!item.segments.length||!item.segments.every(w=>typeof w.text==='string'&&Number.isFinite(w.start)&&Number.isFinite(w.end)&&w.end>w.start))continue;
+          const mapped=job.sourceClips?transcriptOnPlacedClips(item.segments,job.sourceClips):retainedTranscriptSegments(item.segments,job.requestRemovals||[],sourceDuration);
+          evidence.push({model:item.model,segments:mapped});
+        }
+    } catch {/* optional listening cache; unresolved items remain visible */}
+    let reviewed=language==='ht'?resolveLanguageReviewEvidence(plan,aligned,evidence,language):plan;
+    if(job.reviewSpeech)reviewed=applyAcceptedSpeechReviews(reviewed,aligned,evidence,language);
+    logSpeechJob(job,'language-review-completed',{resolved:reviewed.reviewResolutions.length,remaining:reviewed.issues.length,incomplete});
+    return {...reviewed,languageReviewIncomplete:incomplete};
+  } finally {fs.rmSync(temp,{recursive:true,force:true});if(job.controller===controller)job.controller=null;}
+}
+
 async function finalizeAutoCaptionAnalysis(job, segments, duration, captionLines, script = "", forcedAlignment = false, fallbackText = "") {
   if(job.state==='cancelled')return;
   job.state='finalizing';
@@ -2907,7 +2921,12 @@ async function finalizeAutoCaptionAnalysis(job, segments, duration, captionLines
     transcriptionWarning=[transcriptionWarning,'文案对齐未完成，已使用首次识别文字生成字幕。'].filter(Boolean).join('；');
     logSpeechJob(job,'alignment-fallback',{errorName:String(error?.name||'Error')});
   }
-  if(plan && plan.issues.some(issue=>issue.type==='mismatch') && job.state!=='cancelled') {
+  if(plan&&(job.speechLanguage==='ht'&&job.engine==='local'||job.reviewSpeech&&['en','fr','ht'].includes(job.speechLanguage))&&job.state!=='cancelled') {
+    try { plan=await reviewAlignmentAudio(job,plan,aligned,Number(job.originalDuration)||duration); }
+    catch(error){logSpeechJob(job,'language-review-pending',{errorName:String(error?.name||'Error')});plan.languageReviewIncomplete=true;}
+    if(plan.languageReviewIncomplete)transcriptionWarning=[transcriptionWarning,'部分疑点尚未完成独立复核，保留待核对标识。'].filter(Boolean).join('；');
+  }
+  if(plan && job.speechLanguage==='en' && plan.issues.some(issue=>issue.type==='mismatch') && job.state!=='cancelled') {
     const deadline=Date.now()+60000;
     const modelIds=job.speechLanguage==='ht' ? ['ayira-ht-q8','large-v3-q5'] : ['turbo-q5','large-v3-q5'];
     try {
@@ -2985,11 +3004,22 @@ async function finalizeAutoCaptionAnalysis(job, segments, duration, captionLines
   if (job.naturalPunctuation && !aiPunctuationApplied) {
     for (const caption of captions) caption.semanticCaptionFallback = true;
   }
+  if(aligned&&plan){
+    const resolved=new Map((plan.reviewResolutions||[]).map(item=>[item.issueId,item]));
+    aligned.operations=(aligned.operations||[]).map(op=>resolved.has(op.issueId)?{
+      ...op,reviewResolved:true,reviewResolution:resolved.get(op.issueId).rule,
+      originalReviewIssueId:op.issueId,issueId:'',issueType:'',action:'keep'
+    }:op);
+  }
   job.result = {
     transcript: words.map((word) => word.display).join(" ").replace(/\s+([，。！？、；：,.!?;:])/gu, "$1"),
     recognizedTranscript: recognizedWords.map((word) => word.display).join(" ").replace(/\s+([，。！？、；：,.!?;:])/gu, "$1"),
     transcriptionWarning,
     audioVerifiedVariants: plan?.audioVerifiedVariants || [],
+    reviewResolutions:plan?.reviewResolutions||[],
+    formattingResolutions:plan?.formattingResolutions||[],
+    languageReviewIncomplete:!!plan?.languageReviewIncomplete,
+    speechReviewDecisions:plan?.speechReviewDecisions||[],
     words,
     ...(aligned || {}),
     segments: unique,

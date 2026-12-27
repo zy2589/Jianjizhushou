@@ -193,12 +193,12 @@ def denoise_video(
     # Development checkouts keep it with the editor runtime assets.
     denoiser = next((candidate for candidate in (
         (Path(os.environ["CLIPASSIST_MEDIA_ROOT"]) /
-         ("deep-filter.exe" if os.name == "nt" else "deep-filter"))
-        if os.environ.get("CLIPASSIST_MEDIA_ROOT") else resource_dir / ("deep-filter.exe" if os.name == "nt" else "deep-filter"),
-        resource_dir / "editor-runtime" / ("deep-filter.exe" if os.name == "nt" else "deep-filter"),
+         (('deep-filter')))
+        if os.environ.get("CLIPASSIST_MEDIA_ROOT") else resource_dir / (('deep-filter')),
+        resource_dir / "editor-runtime" / (('deep-filter')),
         Path(__file__).resolve().parent.parent / "resources" / "editor-runtime" /
-        ("deep-filter.exe" if os.name == "nt" else "deep-filter"),
-    ) if candidate.is_file()), resource_dir / ("deep-filter.exe" if os.name == "nt" else "deep-filter"))
+        (('deep-filter')),
+    ) if candidate.is_file()), resource_dir / (('deep-filter')))
     for required in (ffmpeg, ffprobe, denoiser):
         if not required.is_file():
             raise RuntimeError(f"降噪运行文件缺失：{required.name}")

@@ -339,9 +339,7 @@ export function audioDenoiseFilter(mode, strength = 0.8, settings = {}) {
   // 0xC0000374. Keep the stable neural and FFT denoisers on Windows; other
   // platforms may still add NL-means.
   const nlmeans = (value) =>
-    process.platform === "win32"
-      ? ""
-      : `anlmdn=s=${Number(value).toFixed(4)}:p=0.002:r=0.006`;
+    `anlmdn=s=${Number(value).toFixed(4)}:p=0.002:r=0.006`;
   if (mode === "uvr5-master" || mode === "uvr5") {
     const warmthGain = (1.6 + amount * 1.8).toFixed(2);
     const presenceGain = (1.2 + amount * 1.6).toFixed(2);
@@ -527,8 +525,8 @@ export function audioMasterFilter(config, info) {
 
 export function findDeepFilterBinary() {
   const isWin = process.platform === "win32";
-  const binaryName = isWin ? "deepfilter.exe" : "deepfilter";
-  const altBinaryName = isWin ? "deep-filter.exe" : "deep-filter";
+  const binaryName = "deepfilter";
+  const altBinaryName = "deep-filter";
   const candidates = [
     process.env.CLIPASSIST_DEEPFILTER_BIN,
     process.env.CLIPASSIST_MEDIA_ROOT ? path.join(process.env.CLIPASSIST_MEDIA_ROOT, binaryName) : "",
@@ -566,7 +564,7 @@ export function hasDeepFilterEngine() {
 
 export function findDemucsBinary() {
   const isWin = process.platform === "win32";
-  const binaryNames = isWin ? ["demucs.exe", "denoiser.exe"] : ["demucs", "denoiser"];
+  const binaryNames = ["demucs", "denoiser"];
   const engineRoot = path.join(supportRoot(), "engines", "demucs");
   const candidates = [
     process.env.CLIPASSIST_DEMUCS_BIN,

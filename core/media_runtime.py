@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def media_binary(resource_root: Path, name: str) -> Path:
-    executable = f"{name}.exe" if os.name == "nt" else name
+    executable = (name)
     candidates = []
     override = os.environ.get("CLIPASSIST_MEDIA_ROOT")
     if override:

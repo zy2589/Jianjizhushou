@@ -10,8 +10,8 @@ export const captionEffectOptions = [
 
 export const referenceCaptionPresets = [
   ['Karaoke · 荧绿跟读', 'Opus 参考风格', { highlight: '#39ff14', animation: 'karaoke', fontWeight: 900, textCase: 'upper', stroke: 3 }],
-  ['Gameplay · 漫画黄字', 'Opus 参考风格', { fontFamily: 'Impact', fontSize: 64, highlight: '#fff000', animation: 'word-pop', textCase: 'upper', stroke: 4 }],
-  ['Beasty · 粗体弹出', 'Opus 参考风格', { fontFamily: 'Arial Black', fontSize: 64, highlight: '#ffe600', animation: 'word-bounce', textCase: 'upper', stroke: 4 }],
+  ['Gameplay · 漫画黄字', 'Opus 参考风格', { fontFamily: 'Impact', fontSize: 75, highlight: '#fff000', animation: 'word-pop', textCase: 'upper', stroke: 4 }],
+  ['Beasty · 粗体弹出', 'Opus 参考风格', { fontFamily: 'Arial Black', fontSize: 75, highlight: '#ffe600', animation: 'word-bounce', textCase: 'upper', stroke: 4 }],
   ['Deep Diver · 白底阅读', 'Opus 参考风格', { color: '#151515', highlight: '#151515', futureColor: '#909090', backgroundEnabled: true, background: '#ffffff', backgroundOpacity: .94, radius: 9, stroke: 0, fontWeight: 600, animation: 'karaoke' }],
   ['Youshaei · 绿字强调', 'Opus 参考风格', { color: '#c9ffe1', highlight: '#37ef8a', animation: 'word-lift', textCase: 'upper', stroke: 2, shadow: 3 }],
   ['Pod P · 紫色聚焦', 'Opus 参考风格', { fontFamily: 'Impact', color: '#ed63d4', highlight: '#ed63d4', animation: 'word-focus', textCase: 'upper', stroke: 2 }],
@@ -23,11 +23,11 @@ export const referenceCaptionPresets = [
   ['Clean · 逐词显现', 'Descript 参考风格', { animation: 'typewriter', highlightEnabled: false, stroke: 1.5, fontWeight: 700 }],
   ['Karaoke · 蓝色跟读底板', 'Descript 参考风格', { animation: 'word-pill', highlight: '#5264f5', activeTextColor: '#ffffff', stroke: 0, fontWeight: 700 }],
   ['Fancy · 三态变色', 'Descript 参考风格', { animation: 'karaoke', futureColor: '#999eaa', pastColor: '#ffffff', highlight: '#ffe14c', stroke: 0, shadow: 4 }],
-  ['Focus · 单词聚焦', 'Descript 参考风格', { animation: 'word-focus', highlight: '#a8d6ff', fontSize: 68, stroke: 0, shadow: 4 }],
+  ['Focus · 单词聚焦', 'Descript 参考风格', { animation: 'word-focus', highlight: '#a8d6ff', fontSize: 75, stroke: 0, shadow: 4 }],
   ['Marker · 跟读下划线', 'Descript 参考风格', { animation: 'underline', highlight: '#71d5ff', stroke: 0, shadow: 3 }],
 ].map(([name, category, style]) => ({
   name, category,
-  style: { fontFamily: 'Arial', fontSize: 58, fontWeight: 800, color: '#ffffff',
+  style: { fontFamily: 'Arial', fontSize: 75, fontWeight: 800, color: '#ffffff',
     stroke: 2, strokeColor: '#111111', shadow: 0, backgroundEnabled: false,
     highlightEnabled: true, highlight: '#ffe14c', animationDuration: .28,
     futureColor: '', pastColor: '', activeTextColor: '#ffffff', captionLines: 2, autoFitCaption: true,
@@ -704,4 +704,4 @@ export const screenshotCaptionPresets = [
       "shadowBlur": 9
     }
   }
-].map(p=>({...p,style:{fontFamily:'Arial',fontSize:58,fontWeight:800,color:'#ffffff',stroke:2,strokeColor:'#000000',shadow:0,shadowBlur:6,shadowOpacity:.8,shadowDistance:0,backgroundEnabled:false,highlightEnabled:true,highlight:'#ffe14c',animation:'karaoke',animationDuration:.28,futureColor:'',pastColor:'',activeTextColor:'#ffffff',captionLines:2,autoFitCaption:true,backgroundWidth:14,backgroundHeight:8,radius:6,tilt:0,chromatic:0,wordBox:false,wordBoxRadius:6,captionHidden:false,glow:0,...p.style}}));
+].map(p=>({...p,style:{fontFamily:'Arial',fontSize:75,fontWeight:800,color:'#ffffff',stroke:2,strokeColor:'#000000',shadow:0,shadowBlur:6,shadowOpacity:.8,shadowDistance:0,backgroundEnabled:false,highlightEnabled:true,highlight:'#ffe14c',animation:'karaoke',animationDuration:.28,futureColor:'',pastColor:'',activeTextColor:'#ffffff',captionLines:2,autoFitCaption:true,backgroundWidth:14,backgroundHeight:8,radius:6,tilt:0,chromatic:0,wordBox:false,wordBoxRadius:6,captionHidden:false,glow:0,...p.style}}));

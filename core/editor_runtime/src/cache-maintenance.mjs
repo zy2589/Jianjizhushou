@@ -57,7 +57,7 @@ async function validatedWorkspaceRoot(root, workspaceHint) {
   if(workspaceHint){const data=path.resolve(workspaceHint);if(path.basename(data)==='用户数据'&&path.resolve(root)===path.join(data,'编辑器数据'))workspace=path.dirname(data);}
   const validate=async value=>{
     if(!value||!path.isAbsolute(value)||!await noLinks(value))return '';
-    try{const names=['build.ps1','core/editor_runtime/package.json','release','.build'];const st=await Promise.all(names.map(name=>fs.stat(path.join(value,name))));return st[0].isFile()&&st[1].isFile()&&st[2].isDirectory()&&st[3].isDirectory()?value:'';}catch{return '';}
+    try{const names=['scripts/build_macos.sh','core/editor_runtime/package.json','release','.build'];const st=await Promise.all(names.map(name=>fs.stat(path.join(value,name))));return st[0].isFile()&&st[1].isFile()&&st[2].isDirectory()&&st[3].isDirectory()?value:'';}catch{return '';}
   };
   if(await validate(workspace))return workspace;
   try{

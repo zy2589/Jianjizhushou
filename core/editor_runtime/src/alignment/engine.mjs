@@ -4,6 +4,7 @@ import { captionCardinalValue } from '../caption-comparison.mjs';
 import crypto from "node:crypto";
 import { normalizeScriptureReferences } from "../scripture-references.mjs";
 import {
+  markCaptionUnits, attachReferenceCaptionUnits,
   normalizeLanguagePunctuation,
   formatPanguSpacing,
   stripTrailingCaptionPunctuation,
@@ -1724,7 +1725,7 @@ export function matchSpokenClockUnits(words, expected) {
 
 export function alignScript({ segments, script, duration = 0, recoverMissing = true, language = "en" }) {
   if (language && language !== "en" && language !== "auto") return alignLanguageScript({segments,script,duration,language,tokenize:text=>displayWords(text,{language})});
-  const expected = scriptWords(script);
+  const expected = markCaptionUnits(scriptWords(script),language);
   expected.forEach((word,index)=>{word.scriptIndex=index;});
   const spoken = matchSpokenClockUnits(transcriptWords(segments, script), expected);
   const alignmentExpected = omitUnspokenDuplicateManuscriptBlock(expected, spoken);
@@ -2016,6 +2017,7 @@ export function alignScript({ segments, script, duration = 0, recoverMissing = t
     issues.push(issue);
   }
   snapMatchesAfterAbandonedPrefixes(operations, issues);
+  attachReferenceCaptionUnits(operations);
   return { spoken, expected, operations, issues, duration: Math.max(0, Number(duration || 0)) };
 }
 

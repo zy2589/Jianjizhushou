@@ -1,12 +1,12 @@
 """Local screen eyedropper. Images remain in memory and are never uploaded."""
-import sys
-import ctypes
-from ctypes import wintypes
 import json
+import fcntl
+import os
+import re
+import tempfile
 from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox
-from PIL import ImageGrab,ImageTk
 from tkinter import ttk
 
 from desktop_ui import PALETTES, apply_appearance, bind_scale_wheel
@@ -20,32 +20,55 @@ def _palette_file():
         return Path(__file__).resolve().parent/'custom-colors.json'
 
 
+def _valid_color(color):
+    return color.lower() if isinstance(color,str) and re.fullmatch(r'#[0-9a-fA-F]{6}',color) else None
+
+
 def _read_palette():
     try:
         data=json.loads(_palette_file().read_text(encoding='utf-8'))
-        return list(dict.fromkeys(c for c in data if isinstance(c,str) and len(c)==7 and c.startswith('#')))[:24]
+        if not isinstance(data,list):return []
+        return list(dict.fromkeys(c for item in data if (c:=_valid_color(item))))[:24]
     except (OSError,ValueError,TypeError):return []
 
 
-def _save_palette(colors):
+def _mutate_palette(transform):
     path=_palette_file();path.parent.mkdir(parents=True,exist_ok=True)
-    path.write_text(json.dumps(list(dict.fromkeys(colors))[:24],ensure_ascii=False,indent=2),encoding='utf-8')
+    with path.with_suffix('.lock').open('a+b') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        temporary=None
+        try:
+            colors=transform(_read_palette())
+            colors=list(dict.fromkeys(c for item in colors if (c:=_valid_color(item))))[:24]
+            with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,delete=False,suffix='.tmp') as output:
+                temporary=Path(output.name)
+                json.dump(colors,output,ensure_ascii=False,indent=2)
+                output.flush();os.fsync(output.fileno())
+            temporary.replace(path)
+        finally:
+            if temporary is not None:temporary.unlink(missing_ok=True)
+            fcntl.flock(lock,fcntl.LOCK_UN)
+
+
+def _save_palette(colors):
+    _mutate_palette(lambda _previous:colors)
 
 
 def _remember_color(color):
-    colors=_read_palette()
-    if color in colors:colors.remove(color)
-    _save_palette([color,*colors])
+    color=_valid_color(color)
+    if color:_mutate_palette(lambda colors:[color,*[c for c in colors if c!=color]])
 
 
 def askcolor(color=None, parent=None, **kwargs):
     """Compact in-app color picker with RGB controls and screen sampling."""
-    window=tk.Toplevel(parent);window.title('颜色')
+    window=tk.Toplevel(parent);window.title('选择颜色')
     window.resizable(False,False);apply_appearance(window,'深色')
     if parent is not None:
         window.transient(parent)
-    colors=PALETTES['深色'];value=tk.StringVar(value=color or '#ffffff');result=[None]
-    rgb_vars=[tk.IntVar(value=255) for _ in range(3)]
+    colors=PALETTES['深色'];value=tk.StringVar(value=_valid_color(color) or '#ffffff');result=[None]
+    try:initial_rgb=[int(value.get()[i:i+2],16) for i in (1,3,5)]
+    except (ValueError,IndexError):initial_rgb=[255,255,255]
+    rgb_vars=[tk.IntVar(value=component) for component in initial_rgb]
     swatch=tk.Frame(window,height=52,background=value.get(),highlightthickness=1,
                     highlightbackground=colors['border']);swatch.pack(fill='x',padx=16,pady=(14,10))
     entry_row=ttk.Frame(window);entry_row.pack(fill='x',padx=16)
@@ -62,30 +85,32 @@ def askcolor(color=None, parent=None, **kwargs):
         number.grid(row=index,column=2,sticky='e')
         channels.append(scale)
     rgb_panel.columnconfigure(1,weight=1)
-    palette_row=ttk.Frame(window);palette_row.pack(padx=14,pady=(9,0),fill='x')
-    palette_label=ttk.Label(window,text='常用色（右键色块可删除）',foreground=colors['muted'])
+    palette_panel=ttk.Frame(window)
+    palette_label=ttk.Label(palette_panel,text='常用色（右键色块可删除）',foreground=colors['muted'])
+    palette_label.pack(anchor='w',pady=(0,4))
+    palette_row=ttk.Frame(palette_panel);palette_row.pack(fill='x')
     def refresh_palette():
         for child in palette_row.winfo_children():child.destroy()
         saved=_read_palette()
         choices=saved or ['#ffffff','#cfd2d6','#80858b','#303236','#101112',
                            '#b8d7d2','#68a9a2','#d8b66b','#d87575','#917dcc']
-        for chosen in choices:
+        for index,chosen in enumerate(choices):
             chip=tk.Canvas(palette_row,width=26,height=22,background=chosen,
                            relief='flat',bd=0,highlightthickness=1,
                            highlightbackground=colors['border'],cursor='hand2',takefocus=True)
             chip.bind('<Button-1>',lambda e,c=chosen:update(c))
             chip.bind('<Return>',lambda e,c=chosen:update(c))
-            chip.pack(side='left',padx=2)
+            chip.grid(row=index//8,column=index%8,padx=2,pady=2)
             chip.bind('<Button-3>',lambda e,c=chosen:remove_color(c))
-            if sys.platform == 'darwin':
-                chip.bind('<Button-2>',lambda e,c=chosen:remove_color(c))
-                chip.bind('<Control-Button-1>',lambda e,c=chosen:remove_color(c))
+            chip.bind('<Button-2>', lambda e, c=chosen: remove_color(c))
+            chip.bind('<Control-Button-1>', lambda e, c=chosen: remove_color(c))
 
     def remember(chosen):
         if not chosen:return
         _remember_color(chosen);refresh_palette()
     def remove_color(chosen):
-        _save_palette([c for c in _read_palette() if c!=chosen]);refresh_palette()
+        try:_mutate_palette(lambda colors:[c for c in colors if c!=chosen]);refresh_palette()
+        except OSError as exc:messagebox.showerror('无法保存色板',str(exc),parent=window)
     def update(chosen):
         if not isinstance(chosen,str) or len(chosen)!=7 or not chosen.startswith('#'):
             return
@@ -95,29 +120,56 @@ def askcolor(color=None, parent=None, **kwargs):
         for var,component in zip(rgb_vars,rgb):var.set(component)
         value.set(chosen.lower())
         swatch.configure(background=chosen);window.deiconify();window.lift()
+        try:window.grab_set()
+        except tk.TclError:pass
     def update_from_rgb(*_):
         chosen='#'+''.join(f'{max(0,min(255,int(var.get()))):02x}' for var in rgb_vars)
         value.set(chosen);swatch.configure(background=chosen)
     for var in rgb_vars:var.trace_add('write',update_from_rgb)
     def update_from_hex(_event=None):
         update(value.get())
+    palette_visible = [False]
+    def fit_dialog():
+        window.update_idletasks()
+        width=max(340,window.winfo_reqwidth());height=window.winfo_reqheight()
+        x=max(0,min(window.winfo_x(),window.winfo_screenwidth()-width))
+        y=max(0,min(window.winfo_y(),window.winfo_screenheight()-height))
+        window.geometry(f'{width}x{height}+{x}+{y}')
     def palette():
-        if palette_row.winfo_manager():
-            palette_row.pack_forget();palette_label.pack_forget()
+        if palette_visible[0]:
+            palette_panel.pack_forget()
+            palette_visible[0]=False
         else:
-            palette_label.pack(anchor='w',padx=16,pady=(8,0))
-            palette_row.pack(padx=12,pady=(3,0),fill='x')
+            refresh_palette()
+            palette_panel.pack(before=row,padx=14,pady=(10,0),fill='x')
+            palette_visible[0]=True
+        palette_button.configure(text='收起色板' if palette_visible[0] else '调色板')
+        fit_dialog()
     def sample():
-        window.withdraw();pick_screen_color(parent,update,on_cancel=window.deiconify)
+        # Release the Tk modal grab while the native macOS sampler is active;
+        # otherwise the hidden dialog can intercept input intended for it.
+        try:window.grab_release()
+        except tk.TclError:pass
+        window.withdraw()
+        def restore():
+            try:window.deiconify();window.lift();window.grab_set()
+            except tk.TclError:pass
+        pick_screen_color(parent,update,on_cancel=restore)
     def confirm():
         try:
-            rgb=window.winfo_rgb(value.get());result[0]=(tuple(v//257 for v in rgb),value.get());_remember_color(value.get());window.destroy()
-        except tk.TclError:pass
-    update(value.get());refresh_palette();palette_row.pack_forget()
+            chosen=_valid_color(value.get())
+            if chosen is None:raise ValueError('请输入六位 HEX 颜色，例如 #123abc。')
+            rgb=window.winfo_rgb(chosen);_remember_color(chosen)
+            result[0]=(tuple(v//257 for v in rgb),chosen);window.destroy()
+        except (tk.TclError,OSError,ValueError) as exc:
+            messagebox.showerror('无法确认颜色',str(exc),parent=window)
+    update(value.get());refresh_palette()
     hex_entry.bind('<Return>',update_from_hex);hex_entry.bind('<FocusOut>',update_from_hex)
     row=ttk.Frame(window);row.pack(padx=12,pady=12)
     for label,command in [('调色板',palette),('吸管',sample),('确定',confirm),('取消',window.destroy)]:
-        ttk.Button(row,text=label,command=command).pack(side='left',padx=3)
+        button=ttk.Button(row,text=label,command=command)
+        button.pack(side='left',padx=3)
+        if label=='调色板':palette_button=button
     window.update_idletasks()
     width=max(340,window.winfo_reqwidth());height=window.winfo_reqheight()
     if parent is not None and parent.winfo_exists():
@@ -126,6 +178,7 @@ def askcolor(color=None, parent=None, **kwargs):
     else:
         x=(window.winfo_screenwidth()-width)//2;y=(window.winfo_screenheight()-height)//2
     window.geometry(f'{width}x{height}+{max(0,x)}+{max(0,y)}')
+    if kwargs.get('on_open'):kwargs['on_open'](window)
     window.grab_set()
     window.wait_window();return result[0] or (None,None)
 
@@ -174,61 +227,10 @@ def _pick_macos_screen_color(parent, on_pick, on_cancel=None):
 
 
 def pick_screen_color(parent,on_pick,on_cancel=None):
-    if sys.platform == "darwin":
-        try:
-            _pick_macos_screen_color(parent, on_pick, on_cancel)
-        except Exception as exc:
-            if on_cancel:on_cancel()
-            messagebox.showerror("无法取色", str(exc), parent=parent)
-        return
     try:
-        screenshot=ImageGrab.grab(all_screens=True).convert('RGB')
-        user32=ctypes.windll.user32
-        user32.GetAncestor.argtypes=[wintypes.HWND,wintypes.UINT];user32.GetAncestor.restype=wintypes.HWND
-        user32.SetWindowPos.argtypes=[wintypes.HWND,wintypes.HWND,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_int,wintypes.UINT]
-        origin_x=user32.GetSystemMetrics(76);origin_y=user32.GetSystemMetrics(77)
-        window=tk.Toplevel(parent);window.overrideredirect(True)
-        if parent is not None:
-            window.transient(parent)
-        width,height=screenshot.size;window.geometry(f'{width}x{height}+0+0')
-        canvas=tk.Canvas(window,highlightthickness=0,cursor='crosshair');canvas.pack(fill='both',expand=True)
-        photo=ImageTk.PhotoImage(screenshot,master=window);canvas.create_image(0,0,anchor='nw',image=photo)
-        canvas.create_text(20,20,anchor='nw',text='点击取色 / Esc 取消 · 移动鼠标查看放大镜',fill='white',font=('Arial',14,'bold'))
-        window.photo=photo
-        lens_side=13;lens_zoom=10;lens_size=lens_side*lens_zoom
-        lens=canvas.create_image(0,0,anchor='nw',tags=('lens',))
-        lens_border=canvas.create_rectangle(0,0,1,1,outline='#ffffff',width=3,tags=('lens-border',))
-        lens_inner=canvas.create_rectangle(0,0,1,1,outline='#222222',width=1,tags=('lens-border',))
-        lens_photo=[None]
-        def magnify(event):
-            sx=event.x-origin_x;sy=event.y-origin_y;r=lens_side//2
-            crop=screenshot.crop((sx-r,sy-r,sx+r+1,sy+r+1)).resize((lens_size,lens_size),Image.Resampling.NEAREST)
-            lens_photo[0]=ImageTk.PhotoImage(crop,master=window)
-            x=min(max(10,event.x+24),max(10,width-lens_size-10));y=min(max(40,event.y+24),max(40,height-lens_size-10))
-            canvas.coords(lens,x,y);canvas.itemconfigure(lens,image=lens_photo[0])
-            canvas.coords(lens_border,x-2,y-2,x+lens_size+2,y+lens_size+2)
-            canvas.coords(lens_inner,x,y,x+lens_size,y+lens_size)
-            canvas.tag_raise('lens');canvas.tag_raise('lens-border')
-            color=pixel_color(screenshot,sx,sy)
-            canvas.delete('lens-readout')
-            canvas.create_rectangle(x,y+lens_size+4,x+lens_size,y+lens_size+30,fill='#111111',outline='#ffffff',tags='lens-readout')
-            canvas.create_text(x+lens_size//2,y+lens_size+17,text=color,fill='white',font=('Arial',12,'bold'),tags='lens-readout')
-        canvas.bind('<Motion>',magnify)
-        window.update_idletasks()
-        handle=user32.GetAncestor(window.winfo_id(),2)
-        # Put the temporary eyedropper overlay above normal windows without
-        # marking it as globally always-on-top.
-        user32.SetWindowPos(handle,wintypes.HWND(0),origin_x,origin_y,width,height,0)
-        def choose(event):
-            color=pixel_color(screenshot,event.x-origin_x,event.y-origin_y)
-            _remember_color(color)
-            window.grab_release();window.destroy();on_pick(color)
-        canvas.bind('<Button-1>',choose)
-        def cancel(event=None):
-            window.destroy()
-            if on_cancel:on_cancel()
-        window.bind('<Escape>',cancel)
-        window.focus_force();window.grab_set()
+        _pick_macos_screen_color(parent, on_pick, on_cancel)
     except Exception as exc:
-        if on_cancel:on_cancel()
-        messagebox.showerror('无法取色',str(exc),parent=parent)
+        if on_cancel:
+            on_cancel()
+        messagebox.showerror('无法取色', str(exc), parent=parent)
+    return

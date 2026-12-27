@@ -7,7 +7,11 @@ export class MediaTaskScheduler {
    const job={task,resolve,reject,signal,background,control:null,suspended:false};
    job.abort=()=>{
     const queue=background?this.background:this.foreground,index=queue.indexOf(job);
-    if(index>=0){queue.splice(index,1);signal.removeEventListener('abort',job.abort);reject(this.cancelled());}
+    if(index>=0){queue.splice(index,1);signal.removeEventListener('abort',job.abort);reject(this.cancelled());this.drain();}
+    else if(this.activeForeground===job || this.activeBackground===job){
+     try{job.control?.cancel?.();}catch{}
+     reject(this.cancelled());
+    }
    };
    signal?.addEventListener('abort',job.abort,{once:true});(background?this.background:this.foreground).push(job);this.drain();
   });
@@ -45,11 +49,10 @@ export class MediaTaskScheduler {
  }
  start(job){
   const key=job.background?'activeBackground':'activeForeground';this[key]=job;
-  job.signal?.removeEventListener('abort',job.abort);
   Promise.resolve().then(()=>{
    if(this.closed||job.signal?.aborted)throw this.cancelled();
-   return job.task(control=>{job.control=control;if(this.closed)control.cancel?.();else if(job.suspended)control.pause?.();});
-  }).then(job.resolve,job.reject).finally(()=>{this[key]=null;this.drain();});
+   return job.task(control=>{job.control=control;if(this.closed||job.signal?.aborted)control.cancel?.();else if(job.suspended)control.pause?.();});
+  }).then(job.resolve,job.reject).finally(()=>{job.signal?.removeEventListener('abort',job.abort);if(this[key]===job)this[key]=null;this.drain();});
  }
 }
 export const mediaTaskScheduler=new MediaTaskScheduler();

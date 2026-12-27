@@ -2,6 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
+export function editorSessionCookie(token) {
+  if (!/^[a-f0-9]{64}$/i.test(String(token))) throw new Error('Invalid editor session token.');
+  // The backend rotates this secret on every launch. Keep the WebView cookie
+  // alive for that browser session so long edits do not lose save permission.
+  return `clipassistant-session=${token}; HttpOnly; SameSite=Strict; Path=/`;
+}
+
 export function authorizeRequest(request, port, token) {
   const origin = `http://127.0.0.1:${port}`;
   let url;

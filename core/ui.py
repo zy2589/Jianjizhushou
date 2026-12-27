@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import ctypes
 import importlib.util
 import os
 import queue
@@ -25,8 +24,10 @@ except ImportError:
 
 from .pipeline import DownloadTask, run_task
 from .downloader_runtime.desktop_ui import apply_appearance
-from .embedded_editor import EmbeddedEditor
+from .embedded_editor import EmbeddedEditor, EDITOR_STARTUP_TIMEOUT_MS
 
+
+UI_FONT_FAMILY = ('PingFang SC')
 
 COLORS = {
     "bg": "#111213",
@@ -52,7 +53,7 @@ def resource_root() -> Path:
         return Path(frozen_root) / "resources"
     project_root = Path(__file__).resolve().parent.parent
     built_resources = project_root / ".build" / "package-resources"
-    executable_suffix = ".exe" if os.name == "nt" else ""
+    executable_suffix = ('')
     if (
         (built_resources / "ffmpeg" / f"ffmpeg{executable_suffix}").is_file()
         and (built_resources / "ffmpeg" / f"ffprobe{executable_suffix}").is_file()
@@ -66,22 +67,17 @@ def bundle_root() -> Path:
 
 
 def data_root() -> Path:
-    if sys.platform == "darwin":
-        path = Path.home() / "Library" / "Application Support" / "剪辑助手" / "用户数据"
-    else:
-        profile = Path(os.environ.get("USERPROFILE") or Path.home())
-        path = profile / "Documents" / "ChatGPT" / "剪辑助手" / "用户数据"
+    configured=os.environ.get('CLIPASSIST_STORAGE_ROOT')
+    path = Path(configured).expanduser() if configured else Path.home() / 'Library' / 'Application Support' / '剪辑助手' / '用户数据'
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 class ClipAssistant:
     def __init__(self) -> None:
-        if sys.platform == "darwin":
-            app_support = Path.home() / "Library" / "Application Support" / "剪辑助手"
-            os.environ.setdefault("VIDEO_DOWNLOADER_DATA_DIR", str(app_support / "Downloader"))
-            os.environ.setdefault("LOCALAPPDATA", str(app_support))
-        self._set_app_user_model_id()
+        app_support = Path.home() / 'Library' / 'Application Support' / '剪辑助手'
+        os.environ.setdefault('VIDEO_DOWNLOADER_DATA_DIR', str(app_support / 'Downloader'))
+        os.environ.setdefault('LOCALAPPDATA', str(app_support))
         self.root = TkinterDnD.Tk() if TkinterDnD else tk.Tk()
         # Tk creates the native top-level before the rest of the Python UI is
         # built. Give that window its final client color and dark DWM chrome
@@ -92,9 +88,6 @@ class ClipAssistant:
         # constructing its fixed task rows. Mapping an empty shell and then
         # filling it made startup look like a page refresh.
         self.root.withdraw()
-        startup_hwnd = self.root.winfo_id()
-        self._set_dark_dwm_border(startup_hwnd)
-        self._set_dwm_transitions(startup_hwnd, disabled=True)
         self._startup_window_revealed = False
         self._startup_alpha_mask = False
         self._startup_alpha_reveal_at = None
@@ -103,15 +96,8 @@ class ClipAssistant:
         self._startup_cover_removed_at = None
         self._startup_page_ready_since = None
         self._startup_window_started_at = time.monotonic()
-        if os.name == "nt":
-            try:
-                # Map and paint the completed Tk tree behind a fully transparent
-                # DWM surface, then reveal the whole window in one composition.
-                self.root.attributes("-alpha", 0.0)
-                self._startup_alpha_mask = True
-            except tk.TclError:
-                self._startup_alpha_mask = False
-        self.root.bind_all("<Expose>", self._note_startup_expose, add="+")
+        pass
+        self._startup_expose_binding=None
         self.root.title("剪辑助手")
         screen_width = self.root.winfo_screenwidth()
         screen_height = self.root.winfo_screenheight()
@@ -122,29 +108,22 @@ class ClipAssistant:
         initial_width = max(820, initial_width)
         initial_height = round(initial_width / self.window_ratio)
         self.root.geometry(f"{initial_width}x{initial_height}")
-        self.root.minsize(820, round(820 / self.window_ratio))
+        self.root.minsize(640, 400)
         # Keep the preferred ratio only for the initial window size. A hard
         # WM aspect/max-size constraint prevents Windows from maximizing to
         # the full monitor work area and leaves visible strips around the app.
         # The page layouts are responsive, so let the window manager own the
         # maximized bounds.
-        self.root.option_add("*Font", ("Microsoft YaHei UI", 10))
+        self.root.option_add("*Font", (UI_FONT_FAMILY, 10))
 
         self.bundle_dir = bundle_root()
         self.resource_dir = resource_root()
         icon_png = self.bundle_dir / "assets" / "剪辑助手图标-128.png"
-        icon_ico = self.bundle_dir / "assets" / "剪辑助手.ico"
         try:
             self.icon_photo = tk.PhotoImage(file=str(icon_png))
             self.root.iconphoto(True, self.icon_photo)
         except tk.TclError:
             self.icon_photo = None
-        if icon_ico.is_file():
-            try:
-                self.root.iconbitmap(str(icon_ico))
-            except tk.TclError:
-                pass
-        self._set_native_app_icon(icon_ico)
         self.settings_path = data_root() / "settings.json"
         self.support_root = data_root() / "编辑器数据"
         self.support_root.mkdir(parents=True, exist_ok=True)
@@ -159,30 +138,18 @@ class ClipAssistant:
         self._page_diag_widgets = set()
         self.application_dir = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
         self.editor_engine_dir = Path(os.environ.get("CLIPASSIST_ENGINE_DIR") or self.application_dir / "剪辑助手内核")
-        if not getattr(sys, "frozen", False):
+        if not getattr(sys, "frozen", False) and not os.environ.get("CLIPASSIST_ENGINE_DIR"):
             # The source launcher lives in the repository, while the complete
             # WebView2/Node editor kernel is staged beside the packaged app.
             # Prefer that kernel (or an installed copy) so `运行剪辑助手.bat`
             # can still open the editor without pointing at a nonexistent
             # `<repository>\剪辑助手内核` directory.
-            if sys.platform == "darwin":
-                candidates = (
-                    self.application_dir / "release" / "macOS" / "剪辑助手.app" / "Contents" / "Resources" / "剪辑助手内核",
-                    self.application_dir / ".build" / "macos" / "剪辑助手内核",
-                    Path("/Applications/剪辑助手.app/Contents/Resources/剪辑助手内核"),
-                )
-            else:
-                local_app_data = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-                candidates = (
-                    self.application_dir / ".build" / "剪辑助手内核",
-                    self.application_dir / "release" / "剪辑助手" / "剪辑助手内核",
-                    local_app_data / "Programs" / "剪辑助手" / "剪辑助手内核",
-                )
-            executable = "node.exe" if os.name == "nt" else "node"
+            candidates = (self.application_dir / 'release' / 'macOS' / '剪辑助手.app' / 'Contents' / 'Resources' / '剪辑助手内核', self.application_dir / '.build' / 'macos' / '剪辑助手内核', Path('/Applications/剪辑助手.app/Contents/Resources/剪辑助手内核'))
+            executable = ('node')
             required = (
                 Path("runtime") / "node" / executable,
                 Path("Modules") / "剪辑助手" / "剪辑界面" / "src" / "bootstrap.mjs",
-            ) + ((Path("剪辑助手.WebView.dll"),) if os.name == "nt" else ())
+            ) + ((()))
             mac_bundle_candidates = ()
             if sys.platform == "darwin" and getattr(sys, "frozen", False):
                 executable_dir = Path(sys.executable).resolve().parent
@@ -216,13 +183,10 @@ class ClipAssistant:
         self.editor_open_pending = False
         self._editor_open_generation = 0
         self._editor_open_started_at = 0.0
-        if sys.platform == "darwin":
-            engine_media = self.editor_engine_dir / "Modules" / "剪辑助手" / "media"
-            os.environ["CLIPASSIST_ENGINE_DIR"] = str(self.editor_engine_dir)
-            os.environ["CLIPASSIST_MEDIA_ROOT"] = str(engine_media)
-            os.environ["CLIPASSIST_KEYCHAIN_HELPER"] = str(
-                self.editor_engine_dir / "runtime" / "keychain-helper"
-            )
+        engine_media = self.editor_engine_dir / 'Modules' / '剪辑助手' / 'media'
+        os.environ['CLIPASSIST_ENGINE_DIR'] = str(self.editor_engine_dir)
+        os.environ['CLIPASSIST_MEDIA_ROOT'] = str(engine_media)
+        os.environ['CLIPASSIST_KEYCHAIN_HELPER'] = str(self.editor_engine_dir / 'runtime' / 'keychain-helper')
         self.user_settings = self._read_settings()
         self.default_output = self.user_settings.get("output", str(Path.home() / "Downloads"))
         try:
@@ -288,21 +252,21 @@ class ClipAssistant:
         style.configure(
             "Treeview", background=COLORS["panel"], fieldbackground=COLORS["panel"],
             foreground=COLORS["text"], borderwidth=0, rowheight=34,
-            font=("Microsoft YaHei UI", 10),
+            font=(UI_FONT_FAMILY, 10),
         )
         style.configure(
             "Treeview.Heading", background=COLORS["soft"], foreground=COLORS["muted"],
-            borderwidth=0, font=("Microsoft YaHei UI", 10, "bold"), padding=(8, 8),
+            borderwidth=0, font=(UI_FONT_FAMILY, 10, "bold"), padding=(8, 8),
         )
         style.map("Treeview", background=[("selected", "#3A4647")], foreground=[("selected", "#FFFFFF")])
         style.configure(
             "Horizontal.TProgressbar", background=COLORS["accent"], troughcolor=COLORS["soft"],
             bordercolor=COLORS["soft"], lightcolor=COLORS["accent"], darkcolor=COLORS["accent"],
         )
-        style.configure("TButton", padding=(8, 3), font=("Microsoft YaHei UI", 10))
-        style.configure("Primary.TButton", padding=(9, 3), font=("Microsoft YaHei UI", 10, "bold"))
+        style.configure("TButton", padding=(8, 3), font=(UI_FONT_FAMILY, 10))
+        style.configure("Primary.TButton", padding=(9, 3), font=(UI_FONT_FAMILY, 10, "bold"))
         style.configure("Nav.TButton", background=COLORS["sidebar"], foreground=COLORS["muted"],
-                        anchor="w", padding=(14, 8), font=("Microsoft YaHei UI", 10, "bold"))
+                        anchor="w", padding=(14, 8), font=(UI_FONT_FAMILY, 10, "bold"))
         style.map("Nav.TButton", background=[("pressed", COLORS["soft"]),
                                               ("active", COLORS["soft"]),
                                               ("!disabled", COLORS["sidebar"])],
@@ -310,7 +274,7 @@ class ClipAssistant:
                               ("active", COLORS["text"]),
                               ("!disabled", COLORS["muted"])])
         style.configure("NavSelected.TButton", background="#ECEEEF", foreground="#17191C",
-                        anchor="w", padding=(12, 7), font=("Microsoft YaHei UI", 10, "bold"))
+                        anchor="w", padding=(12, 7), font=(UI_FONT_FAMILY, 10, "bold"))
         style.map("NavSelected.TButton", background=[("disabled", "#BFC2C6"),
                                                       ("pressed", "#C7CACE"),
                                                       ("active", "#FFFFFF"),
@@ -321,7 +285,7 @@ class ClipAssistant:
         style.layout("Cutout.TButton", style.layout("TButton"))
         style.layout("CutoutSelected.TButton", style.layout("Primary.TButton"))
         style.configure("Cutout.TButton", background=COLORS["soft"], foreground=COLORS["text"],
-                        padding=(8, 4), font=("Microsoft YaHei UI", 10, "bold"))
+                        padding=(8, 4), font=(UI_FONT_FAMILY, 10, "bold"))
         style.map("Cutout.TButton", background=[("pressed", COLORS["border"]),
                                                  ("active", COLORS["panel"]),
                                                  ("!disabled", COLORS["soft"])],
@@ -329,7 +293,7 @@ class ClipAssistant:
                               ("!disabled", COLORS["text"])])
         style.configure("CutoutSelected.TButton", background="#ECEEEF", foreground="#17191C",
                         bordercolor="#ECEEEF", lightcolor="#ECEEEF", darkcolor="#ECEEEF",
-                        relief="flat", padding=(7, 3), font=("Microsoft YaHei UI", 10, "bold"))
+                        relief="flat", padding=(7, 3), font=(UI_FONT_FAMILY, 10, "bold"))
         style.map("CutoutSelected.TButton", background=[("pressed", "#354746"),
                                                          ("active", "#FFFFFF"),
                                                          ("!disabled", "#ECEEEF")],
@@ -338,7 +302,7 @@ class ClipAssistant:
         style.layout("CutoutAction.TButton", style.layout("TButton"))
         style.configure("CutoutAction.TButton", background=COLORS["soft"], foreground=COLORS["accent_hover"],
                         bordercolor=COLORS["border"], lightcolor=COLORS["soft"], darkcolor=COLORS["soft"],
-                        relief="flat", padding=(10, 4), font=("Microsoft YaHei UI", 10, "bold"))
+                        relief="flat", padding=(10, 4), font=(UI_FONT_FAMILY, 10, "bold"))
         style.map("CutoutAction.TButton", background=[("pressed", "#343A3A"),
                                                        ("active", "#303536"),
                                                        ("!disabled", COLORS["soft"])],
@@ -347,88 +311,9 @@ class ClipAssistant:
         style.configure("TCombobox", fieldbackground=COLORS["input"], background=COLORS["soft"], foreground=COLORS["text"], arrowcolor=COLORS["text"])
         style.map("TCombobox", fieldbackground=[("readonly", COLORS["input"])], foreground=[("readonly", COLORS["text"])])
 
-    def _set_native_app_icon(self, icon_path: Path) -> None:
-        if os.name != "nt" or not icon_path.is_file():
-            return
-        try:
-            import ctypes
-            from ctypes import wintypes
-            user32 = ctypes.WinDLL("user32", use_last_error=True)
-            user32.LoadImageW.argtypes = (wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
-                                          ctypes.c_int, ctypes.c_int, wintypes.UINT)
-            user32.LoadImageW.restype = wintypes.HANDLE
-            user32.SendMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-            user32.SendMessageW.restype = wintypes.LRESULT
-            image = user32.LoadImageW(None, str(icon_path), 1, 0, 0, 0x0010 | 0x0040)
-            if not image:
-                return
-            self._native_icon_handle = image
-            self.root.update_idletasks()
-            hwnd = wintypes.HWND(self.root.winfo_id())
-            user32.SendMessageW(hwnd, 0x0080, 0, image)
-            user32.SendMessageW(hwnd, 0x0080, 1, image)
-        except (AttributeError, OSError, tk.TclError):
-            self._native_icon_handle = None
 
-    @staticmethod
-    def _set_dark_dwm_border(hwnd):
-        """Keep the Windows caption and outline dark before the first window paint."""
-        if os.name != "nt":
-            return ()
-        try:
-            import ctypes
-            from ctypes import wintypes
-            dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
-            dwmapi.DwmSetWindowAttribute.argtypes = (
-                wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
-            )
-            dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
-            # DWMWA_BORDER_COLOR uses COLORREF (0x00BBGGRR).
-            dark = ctypes.c_uint(0x00131211)
-            results = []
-            results.append(int(dwmapi.DwmSetWindowAttribute(
-                wintypes.HWND(hwnd), 34, ctypes.byref(dark), ctypes.sizeof(dark),
-            )))
-            results.append(int(dwmapi.DwmSetWindowAttribute(
-                wintypes.HWND(hwnd), 35, ctypes.byref(dark), ctypes.sizeof(dark),
-            )))
-            dark_mode = ctypes.c_int(1)
-            results.append(int(dwmapi.DwmSetWindowAttribute(
-                wintypes.HWND(hwnd), 20, ctypes.byref(dark_mode), ctypes.sizeof(dark_mode),
-            )))
-            return tuple(results)
-        except (AttributeError, OSError, TypeError, ValueError):
-            return ()
 
-    @staticmethod
-    def _set_dwm_transitions(hwnd, *, disabled: bool) -> int | None:
-        """Suppress the shell's first show animation, then restore normal transitions."""
-        if os.name != "nt":
-            return None
-        try:
-            import ctypes
-            from ctypes import wintypes
-            dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
-            dwmapi.DwmSetWindowAttribute.argtypes = (
-                wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
-            )
-            dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
-            value = ctypes.c_int(1 if disabled else 0)
-            return int(dwmapi.DwmSetWindowAttribute(
-                wintypes.HWND(hwnd), 3, ctypes.byref(value), ctypes.sizeof(value),
-            ))
-        except (AttributeError, OSError, TypeError, ValueError):
-            return None
 
-    @staticmethod
-    def _set_app_user_model_id() -> None:
-        if os.name != "nt":
-            return
-        try:
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("剪辑助手.Desktop.1")
-        except (AttributeError, OSError):
-            pass
 
 
     def _read_settings(self) -> dict:
@@ -458,7 +343,7 @@ class ClipAssistant:
             text=text,
             bg=kwargs.pop("bg", COLORS["bg"]),
             fg=COLORS["muted"] if muted else COLORS["text"],
-            font=("Microsoft YaHei UI", size, "bold" if bold else "normal"),
+            font=(UI_FONT_FAMILY, size, "bold" if bold else "normal"),
             **kwargs,
         )
 
@@ -467,7 +352,7 @@ class ClipAssistant:
             parent, textvariable=variable, bg=COLORS["input"], fg=COLORS["text"],
             insertbackground=COLORS["text"], relief="flat", highlightthickness=1,
             highlightbackground=COLORS["border"], highlightcolor=COLORS["border"],
-            font=("Microsoft YaHei UI", 11), **kwargs,
+            font=(UI_FONT_FAMILY, 11), **kwargs,
         )
 
     def _build_shell(self) -> None:
@@ -489,9 +374,9 @@ class ClipAssistant:
             tk.Label(logo, image=self.brand_icon, bg=COLORS["sidebar"], bd=0).pack(expand=True)
         else:
             tk.Label(logo, text="剪", bg=COLORS["accent"], fg="#0D1914",
-                     font=("Microsoft YaHei UI", 16, "bold")).pack(expand=True)
+                     font=(UI_FONT_FAMILY, 16, "bold")).pack(expand=True)
         tk.Label(brand, text="剪辑助手", bg=COLORS["sidebar"], fg=COLORS["text"],
-                 font=("Microsoft YaHei UI", 15, "bold")).pack(side="left", padx=(10, 0))
+                 font=(UI_FONT_FAMILY, 15, "bold")).pack(side="left", padx=(10, 0))
 
         self.nav_download = self._nav_button(self.sidebar, "下载区域", self.show_download)
         self.nav_download.pack(fill="x", padx=12, pady=(18, 5))
@@ -502,7 +387,7 @@ class ClipAssistant:
         self.nav_cutout = self._nav_button(self.sidebar, "抠图区域", self.open_cutout)
         tk.Frame(self.sidebar, bg=COLORS["sidebar"]).pack(fill="both", expand=True)
         tk.Label(self.sidebar, text="本机处理", bg=COLORS["sidebar"], fg=COLORS["muted"],
-                 font=("Microsoft YaHei UI", 10)).pack(anchor="w", padx=24, pady=20)
+                 font=(UI_FONT_FAMILY, 10)).pack(anchor="w", padx=24, pady=20)
 
         self.main = tk.Frame(self.root, bg=COLORS["bg"])
         self.main.grid(row=0, column=2, sticky="nsew")
@@ -531,6 +416,9 @@ class ClipAssistant:
             self._watch_page_widget(frame, "page-" + page_name)
         self.page_body = self.page_frames["download"]
         self.page_body.tkraise()
+        for (name, frame) in self.page_frames.items():
+            if name != 'download':
+                frame.grid_remove()
         # Keep one opaque, color-matched surface above the completed window
         # until Windows and Tk have finished their first paint. Alpha masking
         # alone still exposed a row-by-row reveal on some systems.
@@ -542,6 +430,27 @@ class ClipAssistant:
         self.root.update_idletasks()
         self.show_download()
         self.root.after_idle(self._reveal_startup_window_when_ready)
+        self._resize_surface_job=None
+        self._resize_surface_size=None
+        from types import SimpleNamespace
+        command = self.root.register(lambda width, height: self._on_macos_window_resize(SimpleNamespace(widget=self.root, width=int(width), height=int(height))))
+        script = self.root.tk.call('bind', self.root._w, '<Configure>')
+        self.root.tk.call('bind', self.root._w, '<Configure>', str(script) + '\nif {"%W" eq "."} {' + command + ' %w %h}')
+
+    def _on_macos_window_resize(self,event):
+        if event.widget is not self.root or not self._startup_window_revealed:return
+        size=(event.width,event.height)
+        if size==self._resize_surface_size:return
+        self._resize_surface_size=size
+        if self._resize_surface_job is not None:
+            try:self.root.after_cancel(self._resize_surface_job)
+            except tk.TclError:pass
+        self._resize_surface_job=self.root.after(60,self._finish_macos_window_resize)
+
+    def _finish_macos_window_resize(self):
+        self._resize_surface_job=None
+        if self.downloader_app and self.current_page=='download':
+            self.downloader_app._layout_task_table()
 
     def _note_startup_expose(self, _event=None):
         if self._startup_window_revealed:
@@ -549,6 +458,10 @@ class ClipAssistant:
             self._startup_expose_count += 1
 
     def _remove_startup_cover(self):
+        binding=getattr(self,'_startup_expose_binding',None)
+        if binding:
+            self.root._unbind(('bind','all','<Expose>'),binding)
+            self._startup_expose_binding=None
         cover = getattr(self, "_startup_cover", None)
         self._startup_cover = None
         if cover is not None:
@@ -581,6 +494,10 @@ class ClipAssistant:
             pass
 
     def _watch_page_widget(self, widget, label: str) -> None:
+        # Expose can fire tens of thousands of times during a Retina resize.
+        # Even a no-op Python listener pays Tkinter's full Event conversion.
+        if os.environ.get('CLIPASSIST_UI_DIAGNOSTICS')!='1':
+            return
         key = (str(widget), label)
         if key in self._page_diag_widgets:
             return
@@ -695,6 +612,8 @@ class ClipAssistant:
         self.page_body = target
         self.current_page = name
         self._activate_nav(nav)
+        if name != "projects" and self.embedded_editor:
+            self.embedded_editor.hide()
         if self.downloader_app and page_changed:
             if name != "download":
                 self.downloader_app.hide_title_preview()
@@ -703,6 +622,10 @@ class ClipAssistant:
         # change is enough; Map/Unmap cycles caused a blank frame followed by a
         # second full-size paint on every navigation.
         if page_changed:
+            target.grid()
+            for (page_name, frame) in self.page_frames.items():
+                if page_name != name:
+                    frame.grid_remove()
             target.tkraise()
             # The native editor surface is parented by the Projects host
             # itself, so the page frame owns its clipping and stacking. Do not
@@ -714,155 +637,19 @@ class ClipAssistant:
                     editor.set_background_active(name == "cutout" and index == self.current_cutout_page)
 
     def _reveal_startup_window_when_ready(self):
-        """Show one fully built landing page instead of exposing row-by-row setup."""
-        try:
-            if self._startup_window_revealed or not self.root.winfo_exists():
+        """Reveal the completed Mac page without Windows animation polling."""
+        if self._startup_window_revealed or not self.root.winfo_exists():return
+        app=self.downloader_app
+        loading=bool(self.download_loading or self.downloader_importing)
+        ready=bool(app and app.rows_ready and len(app.rows)>=12)
+        if not ready and (loading or app is not None):
+            if time.monotonic()-self._startup_window_started_at<25:
+                self.root.after(20,self._reveal_startup_window_when_ready)
                 return
-            app = self.downloader_app
-            loading = bool(self.download_loading or self.downloader_importing)
-            rows_ready = bool(app and (app.rows_ready or len(app.rows) >= 12))
-            timed_out = time.monotonic() - self._startup_window_started_at >= 25
-            if not rows_ready and (loading or app is not None) and not timed_out:
-                self.root.after(20, self._reveal_startup_window_when_ready)
-                return
-            self._begin_page_diagnostics("hidden", "startup-download")
-            self._startup_window_revealed = True
-            self._startup_alpha_reveal_at = time.monotonic()
-            self._startup_page_ready_since = None
-            self._startup_last_expose_at = None
-            self._startup_expose_count = 0
-            self._startup_cover_removed_at = None
-            self.root.deiconify()
-            hwnd = self.root.winfo_id()
-            border_results = self._set_dark_dwm_border(hwnd)
-            transition_result = self._set_dwm_transitions(hwnd, disabled=True)
-            self._write_ui_log(
-                "STARTUP_DWM_BORDER_REAPPLIED results=" +
-                (",".join(str(code) for code in border_results) or "unavailable")
-                + f" transition_disabled={transition_result}"
-            )
-            # Windows can re-evaluate its frame theme as the hidden top-level
-            # first maps. Reapply once idle so the dark outline survives that
-            # transition as well as the first paint.
-            def reapply_startup_chrome(handle=hwnd):
-                self._set_dark_dwm_border(handle)
-                self._set_dwm_transitions(handle, disabled=True)
-            self.root.after_idle(reapply_startup_chrome)
-            self._write_ui_log(
-                f"STARTUP_WINDOW_MAPPED alpha_mask={int(self._startup_alpha_mask)} "
-                f"geometry={self.root.geometry()}"
-            )
-            self.root.after(100, self._release_startup_window_when_ready)
-        except tk.TclError:
-            return
-
-    def _release_startup_window_when_ready(self):
-        """Paint behind the startup cover, then reveal the complete page at once."""
-        try:
-            if not self.root.winfo_exists():
-                return
-            now = time.monotonic()
-            app = self.downloader_app
-            loading = bool(self.download_loading or self.downloader_importing)
-            rows_ready = bool(app and app.rows_ready and len(app.rows) >= 12)
-            error_ready = app is None and not loading
-            page = self.page_frames.get("download")
-            host_ready = bool(
-                app is None or (
-                    self.download_host is not None
-                    and self.download_host.winfo_exists()
-                    and self.download_host.winfo_ismapped()
-                    and self.download_host.winfo_width() > 100
-                    and self.download_host.winfo_height() > 100
-                )
-            )
-            mapped = bool(
-                self.root.winfo_ismapped()
-                and page is not None
-                and page.winfo_ismapped()
-                and page.winfo_width() > 100
-                and page.winfo_height() > 100
-            )
-            ready = not loading and (rows_ready or error_ready) and mapped and host_ready
-            if ready:
-                if self._startup_page_ready_since is None:
-                    self._startup_page_ready_since = now
-            else:
-                self._startup_page_ready_since = None
-
-            shown_for = now - (self._startup_alpha_reveal_at or now)
-            stable_for = (
-                now - self._startup_page_ready_since
-                if self._startup_page_ready_since is not None else 0.0
-            )
-            last_expose = self._startup_last_expose_at or self._startup_alpha_reveal_at or now
-            expose_quiet_for = now - last_expose
-            if ready and stable_for >= 0.5 and shown_for >= 1.5:
-                if self._startup_cover_removed_at is None:
-                    paints_settled = self._startup_expose_count > 0 and expose_quiet_for >= 0.4
-                    if paints_settled:
-                        # Destroying a sibling cover invalidates the controls below it.
-                        # Keep the top-level transparent until that redraw has settled,
-                        # or Windows reveals the child controls progressively.
-                        self._remove_startup_cover()
-                        self._startup_cover_removed_at = now
-                        self._startup_last_expose_at = now
-                        self._startup_expose_count = 0
-                        self._write_ui_log("STARTUP_COVER_REMOVED alpha_mask="
-                                           f"{int(self._startup_alpha_mask)}")
-                    self.root.after(100, self._release_startup_window_when_ready)
-                    return
-
-                cover_expose_quiet_for = now - (self._startup_last_expose_at or now)
-                cover_paints_settled = (
-                    self._startup_expose_count > 0
-                    and now - self._startup_cover_removed_at >= 0.5
-                    and cover_expose_quiet_for >= 0.4
-                )
-                if cover_paints_settled:
-                    self._write_ui_log(
-                        f"STARTUP_PAGE_READY rows={len(app.rows) if app else 0} "
-                        f"stable_ms={stable_for * 1000:.0f} shown_ms={shown_for * 1000:.0f} "
-                        f"post_cover_exposes={self._startup_expose_count} "
-                        f"quiet_ms={cover_expose_quiet_for * 1000:.0f}"
-                    )
-                    if self._startup_alpha_mask:
-                        self.root.attributes("-alpha", 1.0)
-                        self._startup_alpha_mask = False
-                    transition_result = self._set_dwm_transitions(
-                        self.root.winfo_id(), disabled=False,
-                    )
-                    self._write_ui_log(
-                        f"STARTUP_DWM_TRANSITIONS_RESTORED result={transition_result}"
-                    )
-                    self._write_ui_log("STARTUP_WINDOW_REVEALED fully_painted=1")
-                    return
-            if shown_for >= 20.0:
-                self._write_ui_log(
-                    f"STARTUP_PAINT_TIMEOUT rows_ready={int(rows_ready)} "
-                    f"mapped={int(mapped)} host_ready={int(host_ready)} "
-                    f"exposes={self._startup_expose_count}"
-                )
-                if self._startup_alpha_mask:
-                    self.root.attributes("-alpha", 1.0)
-                    self._startup_alpha_mask = False
-                transition_result = self._set_dwm_transitions(
-                    self.root.winfo_id(), disabled=False,
-                )
-                self._write_ui_log(
-                    f"STARTUP_DWM_TRANSITIONS_RESTORED result={transition_result} fallback=1"
-                )
-                self._remove_startup_cover()
-                return
-            self.root.after(100, self._release_startup_window_when_ready)
-        except tk.TclError as exc:
-            self._write_ui_log(f"STARTUP_ALPHA_RELEASE_FAILED error={exc}")
-            self._startup_alpha_mask = False
-            try:
-                self._set_dwm_transitions(self.root.winfo_id(), disabled=False)
-            except tk.TclError:
-                pass
-            self._remove_startup_cover()
+        self._remove_startup_cover()
+        self._startup_window_revealed=True
+        self.root.deiconify()
+        self._write_ui_log(f'STARTUP_WINDOW_REVEALED macos=1 rows={len(app.rows) if app else 0}')
 
     def _card(self, parent, **kwargs):
         return tk.Frame(
@@ -904,7 +691,7 @@ class ClipAssistant:
         self.embedded_editor_frame = host
         self.embedded_editor = EmbeddedEditor(
             self.root, host, self.editor_engine_dir, data_root(),
-            self.editor_engine_dir / "runtime" / "node" / ("node.exe" if os.name == "nt" else "node"), self._editor_embed_failed,
+            self.editor_engine_dir / "runtime" / "node" / (('node')), self._editor_embed_failed,
             native_parent=host,
             on_main_area_requested=self._handle_editor_main_area_request,
             on_download_project_completed=self._handle_download_project_completed,
@@ -927,7 +714,7 @@ class ClipAssistant:
                 self._finish_download_project_request(request_id, False, error, "")
                 return
             editor.hide()
-        deadline = time.monotonic() + 45.0
+        deadline = time.monotonic() + EDITOR_STARTUP_TIMEOUT_MS / 1000
         self.root.after(50, lambda rid=request_id, pname=str(name), text=str(script), due=deadline:
                         self._poll_download_project_start(rid, pname, text, due))
 
@@ -950,7 +737,7 @@ class ClipAssistant:
             return
         if editor.has_failed():
             self._finish_download_project_request(
-                request_id, False, editor.host.LastError or "剪辑工作区启动失败。", "")
+                request_id, False, editor.last_error or "剪辑工作区启动失败。", "")
             return
         if time.monotonic() >= deadline:
             self._finish_download_project_request(request_id, False, "剪辑工作区启动超时。", "")
@@ -1304,6 +1091,9 @@ class ClipAssistant:
 
     def _open_editor_workspace(self, nav_button, mode="edit"):
         self._ensure_embedded_editor_host()
+        if self.embedded_editor.has_failed():
+            self.embedded_editor.reset_for_retry()
+        self._show_page('projects', nav_button)
         self.embedded_editor.set_workspace_mode(mode)
         if self.embedded_editor.is_ready():
             self.editor_open_pending = False
@@ -1332,6 +1122,9 @@ class ClipAssistant:
         if not self.embedded_editor_frame.winfo_ismapped():
             self.root.after(16, lambda g=generation: self._start_editor_when_mapped(g))
             return
+        if self.embedded_editor.has_failed():
+            self._finish_editor_open(generation)
+            return
         if not self.embedded_editor.is_running():
             shown = self.embedded_editor.show()
             if not shown:
@@ -1343,7 +1136,7 @@ class ClipAssistant:
         if self.embedded_editor.has_failed():
             self._finish_editor_open(generation)
             return
-        if time.monotonic() - self._editor_open_started_at >= 30:
+        if time.monotonic() - self._editor_open_started_at >= EDITOR_STARTUP_TIMEOUT_MS / 1000:
             self._editor_embed_failed("剪辑工作区启动超时，请重试。")
             self._finish_editor_open(generation)
             return
@@ -1370,7 +1163,7 @@ class ClipAssistant:
             self.editor_embed_error = tk.Label(
                 self.embedded_editor_frame, text=message, anchor="center", justify="center",
                 wraplength=720, bg=COLORS["bg"], fg=COLORS["muted"],
-                font=("Microsoft YaHei UI", 10),
+                font=(UI_FONT_FAMILY, 10),
             )
             self.editor_embed_error.place(relx=0.5, rely=0.5, anchor="center")
         else:
@@ -1474,7 +1267,7 @@ class ClipAssistant:
             host = tk.Frame(self.cutout_editor_stack, bg=COLORS["bg"])
             host.grid(row=0, column=0, sticky="nsew")
             placeholder = tk.Label(host, text="本页尚未导入视频", bg=COLORS["bg"],
-                                   fg=COLORS["muted"], font=("Microsoft YaHei UI", 11))
+                                   fg=COLORS["muted"], font=(UI_FONT_FAMILY, 11))
             placeholder.place(relx=0.5, rely=0.5, anchor="center")
             self.cutout_pages.append({"host": host, "editor": None, "placeholder": placeholder,
                                       "path": "", "state": "未导入"})
@@ -1769,6 +1562,16 @@ class ClipAssistant:
         for editor in tuple(self.matting_windows):
             editor.shutdown_background_work()
         self._close_downloader_view()
+        # Tk callbacks may otherwise run while Tcl is tearing down widgets.
+        # This also prevents late PIL font layout callbacks during shutdown.
+        try:
+            for callback_id in self.root.tk.call("after", "info"):
+                try:
+                    self.root.after_cancel(callback_id)
+                except tk.TclError:
+                    pass
+        except tk.TclError:
+            pass
         self.root.destroy()
 
     def _close_when_idle(self):

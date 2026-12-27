@@ -2,7 +2,7 @@ import {mergeManuscriptFragments} from "../manuscript-boundaries.mjs";
 import crypto from "node:crypto";
 import { normalizeScriptureReferences } from "../scripture-references.mjs";
 import {
-  scriptureBoundary,
+  scriptureBoundary, markCaptionUnits, captionUnitBoundary,
   captionSafeBoxWidth,
   captionWrapLineLimit,
   packWordsIntoLines,
@@ -333,14 +333,10 @@ export function flattenCaptionWords(captions = []) {
   return words;
 }
 
-function protectScriptureWords(words) {
-  return words.map((word,index)=>({...word,keepWithPrevious:!!word.keepWithPrevious || scriptureBoundary(words,index),
-    scriptureUnit:!!word.scriptureReference || scriptureBoundary(words,index) || scriptureBoundary(words,index+1)}));
-}
 function prepareCaptionUnits(words,options,language) {
   const inputCount=words.length;
   words=mergeManuscriptFragments(words,options.script||'',{normalize:normalizeWord});
-  words=protectScriptureWords(language==='en'?normalizeScriptureReferences(words):words);
+  words=markCaptionUnits(language==='en'?normalizeScriptureReferences(words):words,language);
   // A one-word manuscript correction may cover several ASR boxes. Keep all
   // review evidence together without silently replacing an uncertain word.
   const references=new Map();
@@ -481,7 +477,7 @@ export function regroupCaptions(words, options = {}) {
       const display=String(word?.display||"").trim();if(!display)continue;
       const start=Number(word.start||0),end=Math.max(start+0.04,Number(word.end||start));
       const item={...word,display,start,end},prior=sentence.at(-1);
-      if(sentence.length&&!item.keepWithPrevious&&(item.reviewGapBefore||prior?.reviewGapAfter||!!item.scriptureUnit!==!!prior?.scriptureUnit))flushSentence();
+      if(sentence.length&&!item.keepWithPrevious&&(item.reviewGapBefore||prior?.reviewGapAfter||captionUnitBoundary(prior,item) || !!item.scriptureUnit!==!!prior?.scriptureUnit))flushSentence();
       sentence.push(item);
       // A comma is a preferred, soft boundary rather than a sentence end.
       // Keep the full clause available to the phrase balancer: hard-flushing
@@ -497,7 +493,7 @@ export function regroupCaptions(words, options = {}) {
       const end = Math.max(start + 0.04, Number(word.end || start));
       const item = { ...word, display, start, end };
       const prior = group.at(-1);
-      if (group.length && !item.keepWithPrevious && (item.reviewGapBefore || prior?.reviewGapAfter || !!item.scriptureUnit!==!!prior?.scriptureUnit)) {
+      if (group.length && !item.keepWithPrevious && (item.reviewGapBefore || prior?.reviewGapAfter || captionUnitBoundary(prior,item) || !!item.scriptureUnit!==!!prior?.scriptureUnit)) {
         flush();
       } else if (group.length && !item.keepWithPrevious && endsCaptionSentence(prior?.display)) {
         flush();
@@ -522,9 +518,9 @@ export function regroupCaptions(words, options = {}) {
   }
   for (let index = 0; index < captions.length; index += 1) {
     const caption = captions[index];
-    if (caption.words.length >= 2) continue;
+    if (caption.words.length >= 2 || caption.words.some(word=>word.isolateCaptionUnit)) continue;
     const previous = captions[index - 1];
-    if (!previous || caption.words[0]?.reviewGapBefore || previous.words.at(-1)?.reviewGapAfter || endsCaptionSentence(previous.words.at(-1)?.display)) continue;
+    if (!previous || previous.words.some(word=>word.isolateCaptionUnit) || caption.words[0]?.reviewGapBefore || previous.words.at(-1)?.reviewGapAfter || endsCaptionSentence(previous.words.at(-1)?.display)) continue;
     const mergedWords = [...previous.words, ...caption.words];
     if (linesNeeded(mergedWords) > maxLines ||
         (naturalPunctuation && (mergedWords.length > maxWords || formatDisplayWords(mergedWords).length > fallbackChars * maxLines))) continue;
@@ -569,8 +565,16 @@ export function regroupProjectCaptions(captions = [], options = {}) {
     groups.get(key).push(caption);
   }
   return [...groups.values()].flatMap(group => {
-    const words = flattenCaptionWords(group);
+    let words = flattenCaptionWords(group);
     if (!words.length) return group;
+    // Older saved transcripts may still contain the spoken form of a Bible
+    // reference as separate words ("Matthew chapter four verse four").
+    // Normalize those during reflow too, so changing caption layout repairs
+    // existing projects without rerunning recognition.
+    if ((options.language || 'en') === 'en') {
+      const normalized = normalizeScriptureReferences(words, {rangeReference: options.script || ''});
+      if (normalized.length !== words.length || normalized.some((word, index) => word.display !== words[index]?.display)) words = normalized;
+    }
     const groupOptions = {
       ...options,
       naturalPunctuation: !!options.naturalPunctuation && !group.some(item => item.semanticCaptionFallback),
@@ -654,7 +658,7 @@ export function buildCaptions(expectedWords, options = {}) {
       const item = { ...word, display, start, end };
       const prior = sentence.at(-1);
       const timingGap = prior ? start - Number(prior.end || 0) : 0;
-      if (sentence.length && !item.keepWithPrevious && (item.reviewGapBefore || prior?.reviewGapAfter || timingGap > 1.85 || !!item.scriptureUnit!==!!prior?.scriptureUnit)) flushSentence();
+      if (sentence.length && !item.keepWithPrevious && (item.reviewGapBefore || prior?.reviewGapAfter || timingGap > 1.85 || captionUnitBoundary(prior,item) || !!item.scriptureUnit!==!!prior?.scriptureUnit)) flushSentence();
       sentence.push(item);
       if (!expectedWords[wordIndex+1]?.keepWithPrevious && (endsCaptionSentence(display) || endsCaptionColon(display) || endsCaptionSemicolon(display))) flushSentence();
     }
@@ -680,7 +684,7 @@ export function buildCaptions(expectedWords, options = {}) {
     if (
       group.length &&
       ((!keepReferenceTogether &&
-      (!!word.scriptureUnit!==!!priorWord?.scriptureUnit || timingGap > splitGap ||
+      (captionUnitBoundary(priorWord,word) || !!word.scriptureUnit!==!!priorWord?.scriptureUnit || timingGap > splitGap ||
         timingGap < -0.02 ||
         (!naturalPunctuation && group.length >= maxWords) ||
         (!naturalPunctuation && candidate.length > maxChars) ||
@@ -697,7 +701,7 @@ export function buildCaptions(expectedWords, options = {}) {
   flush();
   for (let index = 0; index < captions.length; index += 1) {
     const caption = captions[index];
-    if (caption.words.length >= 2) continue;
+    if (caption.words.length >= 2 || caption.words.some(word=>word.isolateCaptionUnit)) continue;
     const next = captions[index + 1];
     const previous = captions[index - 1];
     const gapToNext = next ? Number(next.start) - Number(caption.end) : Infinity;
@@ -718,7 +722,7 @@ export function buildCaptions(expectedWords, options = {}) {
       singleton.replace(/^["“]+/, ""),
     );
     const canMergePrevious =
-      previous &&
+      previous && !previous.words.some(word=>word.isolateCaptionUnit) &&
       !caption.words[0]?.reviewGapBefore && !previous.words.at(-1)?.reviewGapAfter &&
       (gapFromPrevious <= 0.62 || (shortCloser && !previousClosesSentence && gapFromPrevious <= 1.8)) &&
       (naturalPunctuation
@@ -726,7 +730,7 @@ export function buildCaptions(expectedWords, options = {}) {
         : previous.words.length + caption.words.length <= maxWords + 1) &&
       !previousClosesSentence;
     const canMergeNext =
-      next &&
+      next && !next.words.some(word=>word.isolateCaptionUnit) &&
       !next.words[0]?.reviewGapBefore && !caption.words.at(-1)?.reviewGapAfter &&
       (gapToNext <= 0.62 || (!closesSentence && gapToNext <= 1.85)) &&
       (naturalPunctuation

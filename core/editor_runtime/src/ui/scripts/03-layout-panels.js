@@ -77,12 +77,19 @@ function updateFrameSize(force = false) {
       let previewResizeFrame = 0, previewResizeSettle = 0;
       function schedulePreviewResize() {
         clearTimeout(previewResizeSettle);
-        previewResizeSettle=setTimeout(()=>{previewResizeSettle=0;updateFrameSize(true);},140);
+        previewResizeSettle=setTimeout(()=>{
+          previewResizeSettle=0;
+          updateFrameSize(false);
+          // The project scene has not changed. Synchronize its current DOM
+          // nodes to the new frame dimensions instead of rebuilding every
+          // video, image, caption and overlay after a window snap.
+          renderPreviewObjects(false);
+        },80);
         if (previewResizeFrame) return;
         previewResizeFrame = requestAnimationFrame(() => {
           previewResizeFrame = 0;
-          // Retain decoder/caption nodes during a live window animation. Raster
-          // layout is refreshed once after the geometry settles.
+          // Keep resize animation work to transforms; size dependent object
+          // geometry is synchronized once after the viewport settles.
           updateFrameSize(false);
         });
       }

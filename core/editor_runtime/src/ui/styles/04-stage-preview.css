@@ -86,6 +86,16 @@
         transition: transform 80ms ease, background-color 80ms ease;
       }
       .resizehandle:hover { transform: scale(1.18); background: #2d7bff; }
+      .resizehandle::after {
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 22px;
+        height: 22px;
+        transform: translate(-50%, -50%);
+        border-radius: 50%;
+      }
       .resizehandle.nw { left:-4px; top:-4px; cursor:nwse-resize; }
       .resizehandle.n { left:50%; top:-4px; margin-left:-4px; cursor:ns-resize; }
       .resizehandle.ne { right:-4px; top:-4px; cursor:nesw-resize; }

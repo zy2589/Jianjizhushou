@@ -15,7 +15,7 @@ export function nativeTrackPreviewRanges(input){
  });
 }
 export async function prepareNativeTrackPreview(input){
- if(process.platform!=='darwin')return null;
+ ;
  const ranges=nativeTrackPreviewRanges(input),source=String(input.inputPath||'');
  const stat=fs.statSync(source);if(!stat.isFile())throw Error('预览素材不存在');
  const helper=path.join(process.env.CLIPASSIST_INSTALL_ROOT||path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../../../..'),'runtime','track-preview-helper');

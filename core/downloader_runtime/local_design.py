@@ -14,16 +14,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from PIL import Image, ImageDraw, ImageFont, ImageTk, ImageFilter, ImageChops
+from PIL import Image, ImageDraw, ImageFont, ImageTk, ImageFilter, ImageChops, ImageColor
 from desktop_ui import PALETTES, apply_appearance, bind_scale_wheel
 
 ORANGE = '#e15f35'
-if sys.platform == 'win32':
-    FONT_DIR = Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts'
-elif sys.platform == 'darwin':
-    FONT_DIR = Path('/System/Library/Fonts')
-else:
-    FONT_DIR = Path('/usr/share/fonts')
+FONT_DIR = Path('/System/Library/Fonts')
 AUTO_TITLE_SINGLE_LINE_MAX_WIDTH = 650
 AUTO_TITLE_MAX_WIDTH = 900
 
@@ -35,31 +30,15 @@ def spacing_value(value):
 @lru_cache(maxsize=1)
 def system_fonts():
     result={}
-    if sys.platform == 'win32':
-        import winreg
-        for hive,subkey in [(winreg.HKEY_LOCAL_MACHINE,r'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts'),(winreg.HKEY_CURRENT_USER,r'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts')]:
-            try:
-                with winreg.OpenKey(hive,subkey) as key:
-                    for index in range(winreg.QueryInfoKey(key)[1]):
-                        name,value,_=winreg.EnumValue(key,index)
-                        path=Path(value)
-                        if not path.is_absolute():path=FONT_DIR/path
-                        if path.is_file() and path.suffix.lower() in ('.ttf','.otf','.ttc'):
-                            result[name.removesuffix(' (TrueType)')]=str(path)
-            except OSError:pass
-    else:
-        if sys.platform == 'darwin':
-            roots=(Path('/System/Library/Fonts'),Path('/Library/Fonts'),Path.home()/'Library'/'Fonts')
-        else:
-            roots=(Path('/usr/share/fonts'),Path('/usr/local/share/fonts'),Path.home()/'.fonts',Path.home()/'.local'/'share'/'fonts')
-        for root in roots:
-            try:
-                for path in root.rglob('*'):
-                    if path.is_file() and path.suffix.lower() in ('.ttf','.otf','.ttc'):
-                        name=re.sub(r'[-_]+',' ',path.stem).strip()
-                        result.setdefault(name,str(path))
-            except OSError:
-                pass
+    roots = (Path('/System/Library/Fonts'), Path('/Library/Fonts'), Path.home() / 'Library' / 'Fonts')
+    for root in roots:
+        try:
+            for path in root.rglob('*'):
+                if path.is_file() and path.suffix.lower() in ('.ttf', '.otf', '.ttc'):
+                    name = re.sub('[-_]+', ' ', path.stem).strip()
+                    result.setdefault(name, str(path))
+        except OSError:
+            pass
     bundled=Path(__file__).resolve().parent/'fonts'
     anton=bundled/'Anton-Regular.ttf'
     if anton.is_file():result['Anton']=str(anton)
@@ -110,14 +89,13 @@ def normalize_manual_title_lines(title, lines):
 
 
 def readable_font(text, path):
-    if sys.platform == 'darwin':
-        if re.search(r'[\u3400-\u9fff\uf900-\ufaff]', text):
-            for candidate in ('/System/Library/Fonts/STHeiti Medium.ttc','/System/Library/Fonts/PingFang.ttc'):
-                if Path(candidate).is_file():
-                    return candidate
-        if path and not Path(path).is_file():
-            bundled=Path(__file__).parent/'fonts'/str(path).replace('\\','/').split('/')[-1]
-            return str(bundled) if bundled.is_file() else None
+    if re.search('[\\u3400-\\u9fff\\uf900-\\ufaff]', text):
+        for candidate in ('/System/Library/Fonts/STHeiti Medium.ttc', '/System/Library/Fonts/PingFang.ttc'):
+            if Path(candidate).is_file():
+                return candidate
+    if path and (not Path(path).is_file()):
+        bundled = Path(__file__).parent / 'fonts' / str(path).replace('\\', '/').split('/')[-1]
+        return str(bundled) if bundled.is_file() else None
     return path
 
 
@@ -186,7 +164,11 @@ def replace_title(template, title, language=None):
             rewritten=[]
             for run in line['runs']:
                 parts=re.split('('+re.escape(word)+')',run['text'],flags=re.I)
-                rewritten.extend({'text':part,'color':color if part.casefold()==word.casefold() else run['color']} for part in parts if part)
+                for part in parts:
+                    if not part:continue
+                    item=dict(run,text=part)
+                    if part.casefold()==word.casefold():item.update(color=color,user_color=True)
+                    rewritten.append(item)
             line['runs']=rewritten
     # Per-row title formatting uses source character ranges so the user can
     # color a word or even a single letter without changing the task text.
@@ -262,27 +244,52 @@ def font_variant(path,bold):
     return choices.get(family+(' Bold' if bold else ''),str(path))
 
 
+def emoji_text_runs(text):
+    """Keep modifiers, flags, variation selectors and joined emoji together."""
+    groups=[]
+    for char in text:
+        code=ord(char)
+        emoji=(0x1F000<=code<=0x1FAFF or 0x2600<=code<=0x27BF or code in (0x00A9,0x00AE,0x203C,0x2049,0x2122,0x2139))
+        continuation=(code in (0xFE0E,0xFE0F,0x200D,0x20E3) or 0x1F3FB<=code<=0x1F3FF or 0xE0020<=code<=0xE007F)
+        if groups and (continuation or groups[-1][0].endswith("\u200d") or (emoji==groups[-1][1])):
+            groups[-1]=(groups[-1][0]+char,groups[-1][1] or emoji)
+        else:groups.append((char,emoji))
+    return groups
+
+
+class EmojiFont:
+    def __init__(self, size):
+        self.size=int(size)
+        self.face=ImageFont.truetype("/System/Library/Fonts/Apple Color Emoji.ttc",160)
+        self.ratio=self.size/160
+    def getlength(self,text):
+        return self.face.getlength(text)*self.ratio
+    def getbbox(self,text,anchor='ls'):
+        return tuple(round(value*self.ratio) for value in self.face.getbbox(text,anchor=anchor))
+    def paint(self,image,x,baseline,text):
+        box=self.face.getbbox(text,anchor='ls')
+        layer=Image.new("RGBA",(max(1,box[2]-box[0]),max(1,box[3]-box[1])))
+        ImageDraw.Draw(layer).text((-box[0],-box[1]),text,font=self.face,anchor='ls',embedded_color=True)
+        layer=layer.resize((max(1,round(layer.width*self.ratio)),max(1,round(layer.height*self.ratio))),Image.Resampling.LANCZOS)
+        image.alpha_composite(layer,(round(x+box[0]*self.ratio),round(baseline+box[1]*self.ratio)))
+
+
+@lru_cache(maxsize=128)
+def emoji_font(size):
+    return EmojiFont(size)
+
+
 def font(size, bold=True, path=None, sans=False):
-    if path:
-        target = Path(path)
-    elif sys.platform == 'win32':
-        target = FONT_DIR / ('arialbd.ttf' if sans and bold else 'arial.ttf' if sans else 'timesbd.ttf' if bold else 'times.ttf')
-    else:
-        choices=system_fonts()
-        preferred=(
-            ('Arial Bold','Arial','Helvetica Neue Bold','Helvetica Neue','Helvetica','Anton') if sans and bold else
-            ('Arial','Helvetica Neue','Helvetica','Arial Bold','Helvetica Neue Bold','Anton') if sans else
-            ('Times New Roman Bold','Times Bold','Times New Roman','Times','EB Garamond Bold','EB Garamond') if bold else
-            ('Times New Roman','Times','EB Garamond','Times New Roman Bold','Times Bold','EB Garamond Bold')
-        )
-        target=next((Path(choices[name]) for name in preferred if name in choices and Path(choices[name]).is_file()),None)
-        if target is None:
-            raise OSError('No supported system or bundled font is available.')
-    if path and not target.is_file():
-        bundled = Path(__file__).resolve().parent / 'fonts'
-        fallback = bundled / target.name
-        if fallback.is_file():
-            target = fallback
+    target = Path(path) if path else None
+    if target is not None and not target.is_file():
+        bundled = Path(__file__).resolve().parent / "fonts" / str(path).replace("\\", "/").split("/")[-1]
+        target = bundled if bundled.is_file() else None
+    choices = system_fonts()
+    preferred = ('Arial Bold', 'Arial', 'Helvetica Neue Bold', 'Helvetica Neue', 'Helvetica', 'Anton') if sans and bold else ('Arial', 'Helvetica Neue', 'Helvetica', 'Arial Bold', 'Helvetica Neue Bold', 'Anton') if sans else ('Times New Roman Bold', 'Times Bold', 'Times New Roman', 'Times', 'EB Garamond Bold', 'EB Garamond') if bold else ('Times New Roman', 'Times', 'EB Garamond', 'Times New Roman Bold', 'Times Bold', 'EB Garamond Bold')
+    if target is None:
+        target = next((Path(choices[name]) for name in preferred if name in choices and Path(choices[name]).is_file()), None)
+    if target is None:
+        raise OSError('No supported system or bundled font is available.')
     face=ImageFont.truetype(font_variant(str(target),bold),int(size))
     if target.name.startswith('EBGaramond-'):
         face.set_variation_by_axes([700 if bold else 400])
@@ -350,7 +357,7 @@ def fit_title_lines(text, minimum, measure, max_width=AUTO_TITLE_MAX_WIDTH, lang
     return balanced_lines(text,4,measure,language)
 
 
-def render(design, green_preview=False, output_size='1080x1920'):
+def render(design, green_preview=False, output_size='1080x1920', preview=False):
     """Render at high resolution before reducing so letters and plate edges stay smooth."""
     design=dict(design)
     for key, value in [('font_path',''.join(r['text'] for line in design.get('lines',[]) for r in line['runs'])),('footer_font_path',design.get('footer',''))]:
@@ -359,7 +366,10 @@ def render(design, green_preview=False, output_size='1080x1920'):
     dark=design.get('theme')=='黑天'
     # Average exactly 3x3 samples per output pixel on dark plates.
     # Negative lobes of Lanczos create light fringes around bright strokes.
-    scale=(4 if int(output_dimensions[0])==1440 else 3) if dark else 2
+    # Preview thumbnails are small; full-resolution supersampling on each
+    # color edit needlessly rasterizes millions of pixels. Export keeps the
+    # higher quality path, while previews draw once at final pixel size.
+    scale=1 if preview else ((4 if int(output_dimensions[0])==1440 else 3) if dark else 2)
     normal='#f4f4f4' if dark else '#000000';highlight='#f8ce39' if dark else ORANGE
     # Template 1's day/night selection owns the plate color. Older saved
     # template styles may carry a black plate from the former single-theme
@@ -383,7 +393,9 @@ def render(design, green_preview=False, output_size='1080x1920'):
             chunks=[]
             for run in runs:
                 face=font(round(run.get('size',size)*scale),run.get('bold',bold),design.get('footer_font_path' if footer else 'font_path'),sans=footer)
-                chunks.append((run,face))
+                for text,is_emoji in emoji_text_runs(run['text']):
+                    part={**run,'text':text,'emoji':is_emoji}
+                    chunks.append((part,emoji_font(face.size) if is_emoji and sys.platform=='darwin' else face))
             total=sum(face.getlength(run['text']) for run,face in chunks)
             if total>(1000*scale if footer else 980*scale):
                 if not footer:raise ValueError('某行文字超出画面, 请缩小字号或增加换行')
@@ -409,7 +421,7 @@ def render(design, green_preview=False, output_size='1080x1920'):
                 color=run.get('color',normal)
                 if dark and not run.get('user_color'):
                     color=highlight if color.lower() in (ORANGE,'#ffd43b') else normal
-                letters.append((cursor,baseline,run['text'],face,color))
+                letters.append((cursor,baseline,run['text'],face,color,run.get('emoji',False)))
                 cursor+=face.getlength(run['text'])
             multiplier=spacing_value(design.get('footer_line_spacing',design.get('line_spacing',1)) if footer else design.get('line_spacing',1))
             y+=height*multiplier+(22*scale if footer else pad*2+design.get('gap',0)*scale)
@@ -447,7 +459,9 @@ def render(design, green_preview=False, output_size='1080x1920'):
                 outline=ImageChops.subtract(mask,inner)
                 image.paste(Image.new('RGBA',image.size,(*border_rgb,255)),(0,0),outline)
         draw=ImageDraw.Draw(image)
-        for x,baseline,text,face,color in letters:draw.text((x,baseline),text,font=face,fill=color,anchor='ls')
+        for x,baseline,text,face,color,is_emoji in letters:
+            if isinstance(face,EmojiFont):face.paint(image,x,baseline,text)
+            else:draw.text((x,baseline),text,font=face,fill=color,anchor='ls')
 
     paint([(line['runs'],line.get('size',52),line.get('bold',True)) for line in design['lines']],design.get('top',850)*scale+pad)
     rows=[]
@@ -474,7 +488,8 @@ def render(design, green_preview=False, output_size='1080x1920'):
             for style in design.get('footer_styles',[]):
                 if style['line']==index and (style.get('whole_line') or style['start']<=j<style['end']):
                     spec.update({k:v for k,v in style.items() if k in ('size','bold','color')})
-            if runs and all(runs[-1].get(k)==spec.get(k) for k in ('size','bold','color')):runs[-1]['text']+=char
+                    if 'color' in style:spec['user_color']=True
+            if runs and all(runs[-1].get(k)==spec.get(k) for k in ('size','bold','color','user_color')):runs[-1]['text']+=char
             else:runs.append(dict(text=char,**spec))
         rows.append((runs,size,True))
     paint(rows,1425*scale,True)
@@ -552,6 +567,48 @@ def title_line_runs(values, language='en'):
 
 def title_runs(text,language='en'):
     return title_line_runs([text],language)[0]
+
+
+def validate_design(design):
+    """Validate imported state before changing any widgets or current edits."""
+    if not isinstance(design,dict) or not isinstance(design.get('lines'),list) or not isinstance(design.get('footer'),str):
+        raise ValueError('模板需要有效的 lines 数组和 footer 文案。')
+    design=copy.deepcopy(design)
+    def number(container,key,minimum=0,maximum=10000):
+        if key not in container:return
+        try:
+            value=float(container[key])
+            if not minimum<=value<=maximum:raise ValueError()
+        except (TypeError,ValueError,OverflowError):raise ValueError(f'模板参数 {key} 不是有效数值。') from None
+        container[key]=int(value)
+    def color(container,key):
+        if key not in container:return
+        try:rgb=ImageColor.getrgb(container[key])
+        except (TypeError,ValueError,AttributeError):raise ValueError(f'模板颜色 {key} 无效。') from None
+        container[key]='#'+''.join(f'{part:02x}' for part in rgb[:3])
+    for key in ('radius','gap','padding','top','footer_size','phone_size','link_size'):
+        number(design,key)
+    color(design,'background')
+    for line in design['lines']:
+        if not isinstance(line,dict) or not isinstance(line.get('runs'),list):
+            raise ValueError('模板标题行缺少有效 runs 数组。')
+        number(line,'size',1,1000)
+        for run in line['runs']:
+            if not isinstance(run,dict) or not isinstance(run.get('text'),str) or not isinstance(run.get('color'),str):
+                raise ValueError('模板文字片段需要 text 和 color。')
+            number(run,'size',1,1000);color(run,'color')
+    styles=design.get('footer_styles',[])
+    if not isinstance(styles,list):raise ValueError('模板下方文案样式无效。')
+    for style in styles:
+        if not isinstance(style,dict) or 'line' not in style:
+            raise ValueError('模板下方文案样式缺少选区信息。')
+        if style.get('whole_line'):
+            style.setdefault('start',0);style.setdefault('end',1000000)
+        if not all(key in style for key in ('start','end')):
+            raise ValueError('模板下方文案样式缺少选区信息。')
+        for key in ('line','start','end'):number(style,key,0,1000000)
+        number(style,'size',1,1000);color(style,'color')
+    return design
 
 
 class LocalEditor:
@@ -764,14 +821,17 @@ class LocalEditor:
             spec = getattr(self, 'styles', {}).get(next((t for t in tags if t.startswith('line_')), ''), {})
             runs = []
             for j, character in enumerate(value):
-                colors = [self.text.tag_cget(t,'foreground') for t in self.text.tag_names(f'{i}.{j}') if t.startswith('color_')]
+                tags=self.text.tag_names(f'{i}.{j}')
+                manual=[self.text.tag_cget(t,'foreground') for t in tags if t.startswith('user_color_')]
+                colors = manual or [self.text.tag_cget(t,'foreground') for t in tags if t.startswith('color_')]
                 color = next((c for c in reversed(colors) if c), '#000000')
-                if any(start<=offset+j<end for start,end in keywords):color=ORANGE
+                if not manual and any(start<=offset+j<end for start,end in keywords):color=ORANGE
                 extra={}
                 for tag in self.text.tag_names(f'{i}.{j}'):
                     if tag.startswith('char_'):extra.update(self.char_styles.get(tag,{}))
                 run=dict(text=character,color=color,**extra)
-                if runs and all(runs[-1].get(k)==run.get(k) for k in ('color','size','bold')):runs[-1]['text']+=character
+                if manual:run['user_color']=True
+                if runs and all(runs[-1].get(k)==run.get(k) for k in ('color','size','bold','user_color')):runs[-1]['text']+=character
                 else:runs.append(run)
             lines.append({'runs':runs, 'size':spec.get('size',52), 'bold':spec.get('bold',True)})
             offset+=len(value)+1
@@ -794,7 +854,7 @@ class LocalEditor:
             self.notice.configure(text=str(exc))
 
     def render_preview(self, design):
-        image=render(design,True)
+        image=render(design,True,preview=True)
         image.thumbnail(self.preview_size)
         return image
 
@@ -857,6 +917,14 @@ class LocalEditor:
 
     def arrange(self,count):
         value=self.text.get('1.0','end-1c')
+        manual_colors=[None]*len(value)
+        for tag in self.text.tag_names():
+            if not tag.startswith('user_color_'):continue
+            ranges=self.text.tag_ranges(tag)
+            for start,end in zip(ranges[::2],ranges[1::2]):
+                lo=int((self.text.count('1.0',start,'chars') or (0,))[0])
+                hi=int((self.text.count('1.0',end,'chars') or (0,))[0])
+                manual_colors[lo:hi]=[self.text.tag_cget(tag,'foreground')]*(hi-lo)
         default_size=self.size.get()
         face=font(default_size,path=self.design.get('font_path'))
         values=fit_title_lines(value,count or 1,face.getlength)
@@ -871,11 +939,20 @@ class LocalEditor:
             self.styles[tag]={'size':default_size,'bold':self.bold.get()}
             self.text.tag_add(tag,f'{index}.0',f'{index}.end')
         for start,end in salient_title_spans('\n'.join(values),self.design.get('template_language','en')):
-            self.apply_color(f'1.0+{start}c',f'1.0+{end}c',ORANGE)
+            self.apply_color(f'1.0+{start}c',f'1.0+{end}c',ORANGE,user_color=False)
+        arranged='\n'.join(values);mapped=[None]*len(arranged)
+        for old,new,length in difflib.SequenceMatcher(a=value,b=arranged,autojunk=False).get_matching_blocks():
+            mapped[new:new+length]=manual_colors[old:old+length]
+        start=0
+        while start<len(mapped):
+            end=start+1
+            while end<len(mapped) and mapped[end]==mapped[start]:end+=1
+            if mapped[start]:self.apply_color(f'1.0+{start}c',f'1.0+{end}c',mapped[start])
+            start=end
         self.preview()
 
-    def apply_color(self,start,end,color):
-        tag='color_'+str(len(self.text.tag_names()))
+    def apply_color(self,start,end,color,user_color=True):
+        tag=('user_color_' if user_color else 'color_')+str(len(self.text.tag_names()))
         self.text.tag_configure(tag,foreground=color)
         self.text.tag_add(tag,start,end)
 
@@ -992,6 +1069,18 @@ class LocalEditor:
         except Exception as exc:messagebox.showerror('无法保存',str(exc),parent=self.window)
 
     def show_design(self,design):
+        design=validate_design(design)
+        previous=copy.deepcopy(self.collect())
+        was_loading=self.loading
+        try:
+            self._show_validated_design(design)
+        except Exception:
+            self._show_validated_design(previous)
+            raise
+        finally:
+            self.loading=was_loading
+
+    def _show_validated_design(self,design):
         self.loading=True
         self.design=copy.deepcopy(design)
         if self.design.get('plate_shape')=='rect':
@@ -1013,7 +1102,9 @@ class LocalEditor:
         for i,line in enumerate(design['lines'],1):
             if i>1:self.text.insert('end','\n')
             for run in line['runs']:
-                start=self.text.index('end-1c');self.text.insert('end',run['text']);end=self.text.index('end-1c');self.apply_color(start,end,run['color'])
+                start=self.text.index('end-1c');self.text.insert('end',run['text']);end=self.text.index('end-1c')
+                manual=run.get('user_color',run['color'].lower() not in ('#000000','#ffffff','#f4f4f4',ORANGE,'#ffd43b','#f8ce39'))
+                self.apply_color(start,end,run['color'],user_color=manual)
                 extra={key:run[key] for key in ('size','bold') if key in run}
                 if extra:
                     tag='char_'+str(len(self.text.tag_names()));self.char_styles[tag]=extra;self.text.tag_add(tag,start,end)
@@ -1041,8 +1132,8 @@ class LocalEditor:
         path=filedialog.askopenfilename(parent=self.window,initialdir=self.directory,filetypes=[('本地模板','*.json')])
         if path:
             try:
-                self.page.set(Path(path).stem.removeprefix('page-'))
                 self.show_design(json.loads(Path(path).read_text(encoding='utf-8')))
+                self.page.set(Path(path).stem.removeprefix('page-'))
             except Exception as exc:messagebox.showerror('无法读取',str(exc),parent=self.window)
 
     def import_audit(self):
