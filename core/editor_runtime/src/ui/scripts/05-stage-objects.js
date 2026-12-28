@@ -62,7 +62,7 @@ async function placeLibraryAsset(
             ...state.captionStyle,
             backgroundEnabled: true,
             backgroundOpacity: 0.55,
-            fontSize: 64,
+            fontSize: 75,
           },
         };
         state.titles.push(item);
@@ -323,7 +323,7 @@ async function placeLibraryAsset(
       function updateCaptionWordStates(element) {
         if (!element) return;
         if (element.querySelector("canvas.caption-paint")) {
-          paintCaptionPreview(element, captionPaintState.caption || captionAtTime(previewSampleTime()), {
+          paintCaptionPreview(element, displayCaptionAtTime(), {
             relayout: false,
           });
           return;
@@ -465,7 +465,7 @@ async function placeLibraryAsset(
         lutPreview.style.opacity = String(videoTransform.opacity ?? 1);
         lutPreview.style.mixBlendMode = $("video").style.mixBlendMode;
         $("captionPreview").style.transform = `translate(calc(-50% + ${state.captionTransform.x * px}px),calc(-50% + ${state.captionTransform.y * py}px)) scale(${state.captionTransform.scale || 1})`;
-        renderAuxCaptionPreview(captionAtTime(previewSampleTime()), px, py);
+        renderAuxCaptionPreview(displayCaptionAtTime(), px, py);
         $("reviewPreview").style.transform = reviewTransform(px, py);
         const object = currentObject();
         if (object && !["video", "caption", "review", "audio"].includes(state.selected.type)) {
@@ -632,8 +632,14 @@ async function placeLibraryAsset(
       }
       window.syncCompoundPreviewWrappers = syncCompoundPreviewWrappers;
       function captionAtTime(time = previewSampleTime()) {
+        return findTimelineCaption(state.captions || [], time);
+      }
+      function displayCaptionAtTime(time = previewSampleTime()) {
+        return findTimelineCaption(timelineCaptionDisplayCues(state), time);
+      }
+      function findTimelineCaption(captions, time) {
         const t = Number(time || 0);
-        const covering = (state.captions || []).filter(
+        const covering = captions.filter(
           (item) =>
             state.trackVisibility[item.trackId || "caption"] !== false &&
             t >= Number(item.start) &&
@@ -663,7 +669,7 @@ async function placeLibraryAsset(
           (item) => t >= Number(item.start || 0) && t < Number(item.end || 0) &&
             state.trackVisibility[item.trackId] !== false,
         );
-        const caption = captionAtTime(t);
+        const caption = displayCaptionAtTime(t);
         const review = state.reviewCaptions.find(
           (item) => t >= Number(item.start || 0) && t < Number(item.end || 0),
         ) || null;
@@ -760,7 +766,6 @@ async function placeLibraryAsset(
             videos: previewScene.visibleVideoLayers.map((item) => [item.id, (state.previewUseOriginal!==false||item.proxyFailed?item.url:item.proxyUrl||item.url) || item.path || "", item.trackId, item.compoundId, item.compoundStackOrder, item.x, item.y, item.scale, item.rotation, item.opacity, item.cropTop, item.cropBottom, item.cropLeft, item.cropRight]),
             images: activeImages.map((item) => [item.id, item.trackId, item.compoundId, item.compoundStackOrder, item.x, item.y, item.scale, item.rotation, item.opacity, item.cropTop, item.cropBottom, item.cropLeft, item.cropRight]),
             titles: activeTitles.map((item) => [item.id, item.trackId, item.compoundId, item.compoundStackOrder, item.x, item.y, item.scale, item.rotation, item.opacity]),
-            caption: [caption?.id || "", caption?.compoundId || "", caption?.compoundStackOrder || 0],
             review: review?.id || "",
             selected: selectionKey(state.selected.type, state.selected.id),
           });
@@ -781,7 +786,26 @@ async function placeLibraryAsset(
             cachedMainClip ? { type: "main", clip: cachedMainClip, settings: mainVideoSettings(cachedMainClip), media: state.video } : null,
             cachedMainClip ? mainVideoSettings(cachedMainClip) : state.videoTransform,
           );
-          updateCaptionWordStates($("captionPreview"));
+          const cachedCaptionPreview = $("captionPreview");
+          if (cachedCaptionPreview) {
+            cachedCaptionPreview.style.display = caption ? "block" : "none";
+            cachedCaptionPreview.style.left = "50%";
+            cachedCaptionPreview.style.top = "50%";
+            cachedCaptionPreview.style.zIndex = String(visualZ(caption?.trackId || "caption"));
+            cachedCaptionPreview.dataset.id = caption?.id || "track";
+            cachedCaptionPreview.dataset.animation = state.captionStyle.animation || "fade";
+            syncCompoundPreviewCaptions(caption, compoundWrappers);
+            paintCaptionPreview(cachedCaptionPreview, caption, { relayout: true });
+            const fw = $("frame").clientWidth || 1, fh = $("frame").clientHeight || 1;
+            const px = fw / state.width, py = fh / state.height;
+            const captionTransform = `translate(calc(-50% + ${state.captionTransform.x * px}px),calc(-50% + ${state.captionTransform.y * py}px)) scale(${state.captionTransform.scale || 1})`;
+            cachedCaptionPreview.style.transform = captionTransform;
+            cachedCaptionPreview.style.setProperty("--caption-transform", captionTransform);
+            cachedCaptionPreview.style.setProperty("--active", state.captionStyle.highlight || "#ffd21f");
+            cachedCaptionPreview.classList.toggle("no-highlight", state.captionStyle.highlightEnabled === false);
+            applyCaptionCanvasHost(cachedCaptionPreview, px);
+            renderAuxCaptionPreview(caption, px, py);
+          }
           for (const item of [...activeImages, ...activeTitles]) {
             const element = layer.querySelector(
               `[data-type="${state.titles.includes(item) ? "text" : "image"}"][data-id="${item.id}"]`,
@@ -1027,12 +1051,8 @@ async function placeLibraryAsset(
         preview.dataset.id = caption?.id || "track";
         preview.dataset.animation = state.captionStyle.animation || "fade";
         syncCompoundPreviewCaptions(caption, compoundWrappers);
-        if (caption && preview.dataset.captionKey !== caption.id) {
-          preview.dataset.captionKey = caption.id;
-          preview.classList.remove("anim-enter");
-          void preview.offsetWidth;
-          preview.classList.add("anim-enter");
-        }
+        preview.dataset.captionKey = caption?.id || "";
+        preview.classList.remove("anim-enter");
         preview.style.setProperty(
           "--active",
           state.captionStyle.highlight || "#ffd21f",

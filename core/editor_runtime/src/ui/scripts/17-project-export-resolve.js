@@ -1216,7 +1216,7 @@ function persistedMediaItem(item, preserveWaveform = false) {
             $("cancelExport").disabled = false;
             let rendered;
             try {
-              rendered = liveSource ? {images:[{path:"pipe:3",start:0,end:exportDuration,pixelExact:true,fullFrame:true,trackId:"caption",_clipAssistantCaptionRaster:true,_clipAssistantLiveCaption:true}]} : format === "mp3" ? {images:[]} : await rasterizeCaptionsForExport(null,state,controller.signal);
+              rendered = liveSource ? {images:[{path:"pipe:3",start:0,end:exportDuration,pixelExact:true,fullFrame:true,trackId:"caption",_clipAssistantCaptionRaster:true,_clipAssistantLiveCaption:true}]} : format === "mp3" ? {images:[]} : await rasterizeCaptionsForExport(null,state,controller.signal,false,fps/exportSpeed);
               controller.signal.throwIfAborted();
             } finally {
               window.captionExportController = null;

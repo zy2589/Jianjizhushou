@@ -651,7 +651,8 @@ async function prepareSnapshotExport(record, controls) {
   if(!dimensions.noMainVideoSource&&!resolvedPath(data.video))throw Error('主视频源文件无法读取，请重新关联，不能使用其他轨道视频替代');
   if(dimensions.exportDuration<=.04)throw Error('没有可导出的可见素材');
   await ensureAudioFxHumAnalysis(true,data);
-  const raster=await rasterizeCaptionsForExport(null,data);
+  const raster=controls.format==='mp3' ? {images:[]} :
+    await rasterizeCaptionsForExport(null,data,undefined,false,dimensions.fps/(Number(controls.exportSpeed)||1));
   let mainAudioPath='',mainAudioFxPreRendered=false;
   if(available.has(data.denoisedAudio?.path)&&processedAudioCacheIsCurrent(data.denoisedAudio,data,{configSignature:dimensions.denoiseSignature,fxSignature:dimensions.fxSignature})){mainAudioPath=data.denoisedAudio.path;mainAudioFxPreRendered=!!data.denoisedAudio.includesAudioFx;}
   else if(data.denoiseEnabled&&Number(data.denoise?.strength)>.01&&data.video?.path){

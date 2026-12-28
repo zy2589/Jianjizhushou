@@ -10425,11 +10425,13 @@ class ReelsCanvasRenderer {
             && !blockTypography
             && randomLineSpacingMax <= 0
             && lineScales.every(scale => Math.abs(scale - 1) < 0.001);
-        const textBlockStartY = cy - totalH / 2;
+        const lastLineIndex = Math.max(0, visibleLines.length - 1);
+        const textBlockStartY = s.timeline_stable_baseline && !advEnabled
+            ? cy - (lineHeights[lastLineIndex] || lineH) / 2 - lineTopOffsets[lastLineIndex]
+            : cy - totalH / 2;
         const tightContentTop = canTightFitGlyphs
             ? textBlockStartY + (lineGlyphBounds[0]?.top || 0)
             : textBlockStartY;
-        const lastLineIndex = Math.max(0, visibleLines.length - 1);
         const lastLineTop = textBlockStartY + (lineTextTopOffsets[lastLineIndex] || 0);
         const tightContentBottom = canTightFitGlyphs
             ? lastLineTop + (lineGlyphBounds[lastLineIndex]?.bottom ?? lineH)

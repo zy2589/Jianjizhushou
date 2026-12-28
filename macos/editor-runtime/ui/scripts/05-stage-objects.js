@@ -276,7 +276,7 @@ async function placeLibraryAsset(
       function updateCaptionWordStates(element) {
         if (!element) return;
         if (element.querySelector("canvas.caption-paint")) {
-          paintCaptionPreview(element, captionAtTime(previewSampleTime()), {
+          paintCaptionPreview(element, displayCaptionAtTime(), {
             relayout: false,
           });
           return;
@@ -418,7 +418,7 @@ async function placeLibraryAsset(
         lutPreview.style.opacity = String(videoTransform.opacity ?? 1);
         lutPreview.style.mixBlendMode = $("video").style.mixBlendMode;
         $("captionPreview").style.transform = `translate(calc(-50% + ${state.captionTransform.x * px}px),calc(-50% + ${state.captionTransform.y * py}px)) scale(${state.captionTransform.scale || 1})`;
-        renderAuxCaptionPreview(captionAtTime(previewSampleTime()), px, py);
+        renderAuxCaptionPreview(displayCaptionAtTime(), px, py);
         $("reviewPreview").style.transform = reviewTransform(px, py);
         const object = currentObject();
         if (object && !["video", "caption", "review", "audio"].includes(state.selected.type)) {
@@ -585,8 +585,14 @@ async function placeLibraryAsset(
       }
       window.syncCompoundPreviewWrappers = syncCompoundPreviewWrappers;
       function captionAtTime(time = previewSampleTime()) {
+        return findTimelineCaption(state.captions || [], time);
+      }
+      function displayCaptionAtTime(time = previewSampleTime()) {
+        return findTimelineCaption(timelineCaptionDisplayCues(state), time);
+      }
+      function findTimelineCaption(captions, time) {
         const t = Number(time || 0);
-        const covering = (state.captions || []).filter(
+        const covering = captions.filter(
           (item) =>
             state.trackVisibility[item.trackId || "caption"] !== false &&
             t >= Number(item.start) &&
@@ -615,7 +621,7 @@ async function placeLibraryAsset(
           (item) => t >= Number(item.start || 0) && t < Number(item.end || 0) &&
             state.trackVisibility[item.trackId] !== false,
         );
-        const caption = captionAtTime(t);
+        const caption = displayCaptionAtTime(t);
         const review = state.reviewCaptions.find(
           (item) => t >= Number(item.start || 0) && t < Number(item.end || 0),
         ) || null;

@@ -978,6 +978,8 @@ export function composeCaptionRasterConcat(config = {}, info = {}) {
     return padRasterToFrame(image, path.join(directory, `full-${index}.png`), width, height) || image.path;
   });
   const lines = ["ffconcat version 1.0"];
+  const concatDuration = (start, end) =>
+    ((Math.round(end * 1e6) - Math.round(start * 1e6)) / 1e6).toFixed(6);
   let cursor = 0;
   rasters.forEach((image, index) => {
     const start = Math.max(0, Number(image.start || 0));
@@ -985,17 +987,17 @@ export function composeCaptionRasterConcat(config = {}, info = {}) {
     if (start > cursor + 0.005) {
       lines.push(`file ${concatFileRef(emptyPath)}`);
       lines.push("option framerate 60000");
-      lines.push(`duration ${(start - cursor).toFixed(6)}`);
+      lines.push(`duration ${concatDuration(cursor, start)}`);
     }
     lines.push(`file ${concatFileRef(files[index])}`);
       lines.push("option framerate 60000");
-    lines.push(`duration ${(end - start).toFixed(6)}`);
+    lines.push(`duration ${concatDuration(start, end)}`);
     cursor = Math.max(cursor, end);
   });
   if (cursor < duration - 0.005) {
     lines.push(`file ${concatFileRef(emptyPath)}`);
       lines.push("option framerate 60000");
-    lines.push(`duration ${(duration - cursor).toFixed(6)}`);
+    lines.push(`duration ${concatDuration(cursor, duration)}`);
   }
   lines.push(`file ${concatFileRef(emptyPath)}`);
       lines.push("option framerate 60000");

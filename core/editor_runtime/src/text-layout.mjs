@@ -392,23 +392,23 @@ export function captionPaintOverflow(style = {}, scale = 1) {
 
 export function captionHighlightSegments(caption = {}, highlightEnabled = true) {
   const start = Number(caption.start || 0);
-  const end = Math.max(start + 0.04, Number(caption.end || start));
+  const end = Number(caption.end ?? start);
+  if (end <= start) return [];
   if (highlightEnabled === false) return [{ start, end }];
-  const times = [start, end];
+  const times = [];
   for (const word of Array.isArray(caption.words) ? caption.words : []) {
     const at = Number(word?.start);
-    if (Number.isFinite(at) && at >= start && at < end) times.push(at);
+    if (Number.isFinite(at) && at > start && at < end) times.push(at);
   }
-  const unique = [...new Set(times.map((value) => Math.round(Number(value) * 1000) / 1000))].sort(
-    (left, right) => left - right,
-  );
   const segments = [];
-  for (let index = 0; index < unique.length - 1; index += 1) {
-    if (unique[index + 1] - unique[index] > 0.01) {
-      segments.push({ start: unique[index], end: unique[index + 1] });
-    }
+  let segmentStart = start;
+  for (const boundary of times.sort((left, right) => left - right)) {
+    if (boundary - segmentStart <= 0.01 || end - boundary <= 0.01) continue;
+    segments.push({ start: segmentStart, end: boundary });
+    segmentStart = boundary;
   }
-  return segments.length ? segments : [{ start, end }];
+  segments.push({ start: segmentStart, end });
+  return segments;
 }
 
 export function layoutCaptionPaint(input = {}) {

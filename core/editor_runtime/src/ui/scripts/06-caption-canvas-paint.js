@@ -488,6 +488,31 @@ function captionTextLayout() {
         source.pos_y = 0.5;
         return {dx: Number(placement.x || 0), dy: Number(placement.y || 0)};
       }
+      function timelineCaptionDisplayCues(renderState) {
+        const captions = renderState.captions || [];
+        const style = renderState.captionStyle || {};
+        if (style.sourceVideoKitStyle || style.captionVideoKitAnimation != null ||
+            style.captionMotion === "vertical-scroll") return captions;
+        const halfFrame = 0.5 / (Number(renderState.timelineFrameRate || renderState.video?.frameRate) || 30);
+        const visible = captions.filter(caption => String(caption.text || "").trim() &&
+          renderState.trackVisibility?.[caption.trackId || "caption"] !== false);
+        const tracks = new Map();
+        const successors = new Map();
+        for (const caption of visible.sort((left, right) => right.start - left.start)) {
+          const track = JSON.stringify([caption.trackId || "caption", caption.compoundId || ""]);
+          const next = tracks.get(track);
+          if (next && next.start >= caption.end && next.start - caption.end < halfFrame) {
+            successors.set(caption, next);
+          }
+          tracks.set(track, caption);
+        }
+        const continuous = new Set(successors.values());
+        return captions.map(caption => {
+          const next = successors.get(caption);
+          if (!next && !continuous.has(caption)) return caption;
+          return { ...caption, end: next?.start ?? caption.end, timelineContinues: continuous.has(caption) };
+        });
+      }
       const captionFontLoads = new Map();
       const managedCaptionFontFamilies = new Set();
       function ensureCaptionFont(source) {
@@ -551,6 +576,10 @@ function captionTextLayout() {
         source.auto_wrap = false;
         source.balanced_two_line_wrap = false;
         source.max_words_per_line = 0;
+        if (!style.sourceVideoKitStyle && style.captionVideoKitAnimation == null &&
+            style.captionMotion !== "vertical-scroll" && ["none", "fade"].includes(source.anim_in_type)) {
+          source.timeline_stable_baseline = true;
+        }
         const maxLines = ["2", "two", "double"].includes(String(renderState.captionLines ?? style.captionLines).toLowerCase()) ? 2 : 1;
         const fontSize = Number(source.fontsize || 64);
         const wordSpacing = Math.max(0, Number(source.word_spacing || 0), Number(source.random_word_spacing || 0));
@@ -582,6 +611,8 @@ function captionTextLayout() {
         const plan = pages(caption);
         const segment = plan.findLast(page => page.start <= time + 0.00051) ?? plan[0];
         const renderStyle = { ...source, fontsize: Math.max(8, Number(source.fontsize || 64) * segment.fit) };
+        if (source.timeline_stable_baseline && source.anim_in_type === "fade" &&
+            (caption.timelineContinues || segment !== plan[0])) renderStyle.anim_in_type = "none";
         const ctx = renderer.ctx;
         ctx.save();
         try {
@@ -652,6 +683,7 @@ function captionTextLayout() {
           return null;
         }
         const style = {...(state.captionStyle || {}),captionLines:state.captionLines};
+        const time = previewSampleTime();
         if (window.ReelsCanvasRenderer) {
           let legacyCanvas = element.querySelector("canvas.caption-paint");
           if (!legacyCanvas) {
@@ -662,7 +694,7 @@ function captionTextLayout() {
           }
           legacyCanvas.getContext("2d")?.clearRect(0, 0, legacyCanvas.width, legacyCanvas.height);
           legacyCanvas.style.visibility = "hidden";
-          paintVideoKitCaptionOverlay(element, caption, style, state.currentTime);
+          paintVideoKitCaptionOverlay(element, caption, style, time);
           return legacyCanvas;
         }
         element.querySelector("canvas.caption-paint")?.style.setProperty("visibility", "");
@@ -683,7 +715,7 @@ function captionTextLayout() {
         const pad = captionPaintState.pad || 0;
         const width = Math.max(2, Math.ceil((layout?.boxWidth || 2) + pad * 2));
         const viewportHeight = style.captionMotion === "vertical-scroll" && layout?.lines?.length > 1
-          ? captionScrollGeometry(layout, style, state.currentTime).viewportHeight
+          ? captionScrollGeometry(layout, style, time).viewportHeight
           : (layout?.boxHeight || 2);
         const height = Math.max(2, Math.ceil(viewportHeight + pad * 2));
         let canvas = element.querySelector("canvas.caption-paint");
@@ -706,9 +738,9 @@ function captionTextLayout() {
         // that pad in the clip so strokes touching the layout edge stay whole.
         ctx.rect(-pad, -pad, width, viewportHeight + pad * 2);
         ctx.clip();
-        paintCaptionToContext(ctx, layout, style, state.currentTime, 1);
+        paintCaptionToContext(ctx, layout, style, time, 1);
         ctx.restore();
-        paintVideoKitCaptionOverlay(element, caption, style, state.currentTime);
+        paintVideoKitCaptionOverlay(element, caption, style, time);
         const px = (($("frame")?.clientWidth) || state.width) / Math.max(1, state.width);
         canvas.style.width = `${width * px}px`;
         canvas.style.height = `${height * px}px`;
@@ -947,7 +979,7 @@ function captionTextLayout() {
       }
       async function sendLiveCaptionFrames(jobId, source, fps, duration, signal) {
         const {width,height}=source;
-        const captions=source.captions.filter(c=>c.text?.trim() && source.trackVisibility?.[c.trackId || "caption"]!==false)
+        const captions=timelineCaptionDisplayCues(source).filter(c=>c.text?.trim() && source.trackVisibility?.[c.trackId || "caption"]!==false)
           .sort((a,b)=>a.start-b.start);
         const canvas=document.createElement("canvas");
         canvas.width=width;canvas.height=height;
@@ -981,7 +1013,7 @@ function captionTextLayout() {
         } finally {renderer.dispose?.();}
       }
       async function streamCaptionOverlay(source, signal) {
-        const captions = source.captions.filter(c => c.text?.trim() && source.trackVisibility?.[c.trackId || "caption"] !== false)
+        const captions = timelineCaptionDisplayCues(source).filter(c => c.text?.trim() && source.trackVisibility?.[c.trackId || "caption"] !== false)
           .sort((a,b) => a.start-b.start);
         if (!captions.length) return {images:[]};
         if (!window.ReelsCanvasRenderer || captions.some(c => c.compoundId))
@@ -1027,7 +1059,7 @@ function captionTextLayout() {
         }
       }
       const captionExportRasterCache = new Map();
-      function rasterizeCaptionsForExport(onlyTime = null, sourceState = state, signal, packed=false) {
+      function rasterizeCaptionsForExport(onlyTime = null, sourceState = state, signal, packed=false, outputFps) {
         const snapshot=JSON.parse(JSON.stringify(Object.fromEntries(
           ['projectId','width','height','captionLines','captionStyle','captionTransform','captions','trackVisibility','timelineFrameRate','script','manuscriptLanguage']
             .map(key=>[key,sourceState[key]]))));
@@ -1037,10 +1069,10 @@ function captionTextLayout() {
         // Each export owns an immutable project snapshot and private canvases.
         // A global promise chain serialized four-project exports and left the
         // UI looking idle while every project's animated caption frames waited.
-        return rasterizeCaptionSnapshot(onlyTime,snapshot,signal,packed);
+        return rasterizeCaptionSnapshot(onlyTime,snapshot,signal,packed,outputFps);
       }
-      async function rasterizeCaptionSnapshot(onlyTime, sourceState, signal, packed) {
-        const captions = (sourceState.captions || []).filter(
+      async function rasterizeCaptionSnapshot(onlyTime, sourceState, signal, packed, outputFps) {
+        const captions = timelineCaptionDisplayCues(sourceState).filter(
           (item) =>
             String(item.text || "").trim() &&
             sourceState.trackVisibility[item.trackId || "caption"] !== false,
@@ -1050,7 +1082,8 @@ function captionTextLayout() {
           await ensureCaptionFont(videoKitStyleForCaption(sourceState.captionStyle, sourceState));
           signal?.throwIfAborted();
         }
-        const cacheKey=JSON.stringify([!!packed,onlyTime,sourceState.projectId,sourceState.width,sourceState.height,
+        const fps = Number(outputFps) || Number(sourceState.timelineFrameRate) || 30;
+        const cacheKey=JSON.stringify([!!packed,onlyTime,fps,sourceState.projectId,sourceState.width,sourceState.height,
           sourceState.captionLines,sourceState.captionStyle,sourceState.captionTransform,sourceState.script,sourceState.manuscriptLanguage,captions]);
         const cached=captionExportRasterCache.get(cacheKey);
         if(cached){
@@ -1073,7 +1106,6 @@ function captionTextLayout() {
           (style.highlightEnabled !== false && style.keywordMode !== true) ||
           style.captionMotion === "vertical-scroll";
         const scrollDocument = style.captionMotion === "vertical-scroll" ? withIsolatedProjectMatchState(sourceState,()=>captionScrollDocument()) : null;
-        const fps = Math.max(12, Math.min(30, Number(sourceState.video?.frameRate || sourceState.timelineFrameRate || 30)));
         const prepared = window.ReelsCanvasRenderer ? prepareTimelineCaptionLayout(style, frameW, frameH, sourceState) : null;
         const rendererStyle = prepared?.source || videoKitStyleForCaption(style, sourceState);
         const captionSegments = caption => prepared
@@ -1088,21 +1120,23 @@ function captionTextLayout() {
           ["none", "fade"].includes(animation);
         const rasterSamples = (caption, start, end) => {
           if (onlyTime != null) return [[onlyTime, end]];
+          const first = Math.ceil(start * fps - 1e-7);
+          const stop = Math.ceil(end * fps - 1e-7);
+          if (stop <= first) return [];
           if (!reusableStaticSegments) {
-            const count = Math.max(1, Math.ceil((end - start) * fps));
-            return Array.from({ length: count }, (_, index) => {
-              const sample = start + Math.min((end - start) - 0.001, index / fps);
-              return [sample, Math.min(end, sample + 1 / fps)];
-            });
+            return Array.from({ length: stop - first }, (_, index) =>
+              [(first + index) / fps, (first + index + 1) / fps]);
           }
-          const cueStart = prepared?.pages(caption).findLast(page => page.start <= start + 0.00051)?.start ?? Number(caption.start ?? start);
-          const fadeEnd = animation === "fade" ? cueStart + (Number(rendererStyle.anim_in_duration) || 0.3) : start;
-          const animatedEnd = Math.min(end, Math.max(start, fadeEnd));
+          const pages = prepared?.pages(caption);
+          const page = pages?.findLast(page => page.start <= start + 0.00051);
+          const cueStart = page?.start ?? Number(caption.start ?? start);
+          const continues = rendererStyle.timeline_stable_baseline && (caption.timelineContinues || (page && page !== pages[0]));
+          const fadeEnd = animation === "fade" && !continues ? cueStart + (Number(rendererStyle.anim_in_duration) || 0.3) : start;
+          const animatedStop = Math.min(stop, Math.max(first, Math.ceil(fadeEnd * fps - 1e-7)));
           const samples = [];
-          for (let sample = start; sample < animatedEnd - 0.0001; sample += 1 / fps)
-            samples.push([sample, Math.min(animatedEnd, sample + 1 / fps)]);
-          if (animatedEnd < end - 0.0001) samples.push([animatedEnd, end]);
-          if (!samples.length) samples.push([start, end]);
+          for (let frame = first; frame < animatedStop; frame++)
+            samples.push([frame / fps, (frame + 1) / fps]);
+          if (animatedStop < stop) samples.push([animatedStop / fps, stop / fps]);
           return samples;
         };
         let plannedFrames = 0;
@@ -1112,7 +1146,7 @@ function captionTextLayout() {
             : [{ start: Number(caption.start || 0), end: Number(caption.end || 0) }];
           for (const segment of segments) {
             const start = Number(segment.start || 0), end = Number(segment.end || start);
-            if (end > start + 0.01 && (onlyTime == null || (onlyTime >= start && onlyTime < end)))
+            if (end > start && (onlyTime == null || (onlyTime >= start && onlyTime < end)))
               plannedFrames += rasterSamples(caption, start, end).length;
           }
         }
@@ -1244,7 +1278,7 @@ function captionTextLayout() {
             for (const segment of segments) {
               const start = Number(segment.start || 0);
               const end = Number(segment.end || start);
-              if (end <= start + 0.01 || (onlyTime != null && !(onlyTime >= start && onlyTime < end))) continue;
+              if (end <= start || (onlyTime != null && !(onlyTime >= start && onlyTime < end))) continue;
               const samples = rasterSamples(caption, start, end);
               for (const [sampleTime, sampleEnd] of samples) {
                 signal?.throwIfAborted();
